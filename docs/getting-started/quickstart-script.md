@@ -34,7 +34,7 @@ cash keys each call on its arguments and on the function's source. Every result
 is written to disk, in a [`.cash/` folder](../decorator.md#where-results-are-stored)
 in your project, so the next run of the script gets a hit on the first call too.
 
-<!-- claim: cash/decorator/arg_hashing.py:ArgHasher.hash_payload @95df02aa, cash/content_hashers.py:builtin_hash @9e1b386d -->
+<!-- claim: cash/decorator/arg_hashing.py:ArgHasher.hash_payload @105c020f, cash/content_hashers.py:builtin_hash @9e1b386d -->
 Arguments do not need to be hashable: DataFrames and arrays are hashed by
 content, so an equal copy hits the same entry.
 

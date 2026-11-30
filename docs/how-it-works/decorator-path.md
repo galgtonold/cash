@@ -117,7 +117,7 @@ warning; `allow_random=True` accepts that on purpose.
 
 ## How arguments are hashed
 
-<!-- claim: cash/decorator/arg_hashing.py:ArgHasher.hash_payload @95df02aa, cash/decorator/arg_hashing.py:ArgHasher._nested_hasher @d8a24e36 -->
+<!-- claim: cash/decorator/arg_hashing.py:ArgHasher.hash_payload @105c020f, cash/decorator/arg_hashing.py:ArgHasher._nested_hasher @d8a24e36 -->
 Each argument is fingerprinted by the first rule that applies:
 
 1. A hasher you registered with `cash.register_hasher(T, fn, override=True)`.
@@ -151,6 +151,11 @@ Each argument is fingerprinted by the first rule that applies:
    them) also key by the order they iterate in, where that is not their
    sorted order, since `list(s)` and `s.pop()` read it; strings key alike in
    any order, as `PYTHONHASHSEED` picks theirs per process.
+
+In a notebook, a value a statement bound to a name is keyed by these same
+rules, so an equal object made in another cell shares the entry. Only when
+step 8 cannot pickle it (it holds a lock, say) does the lineage tag of the
+statement that made it stand in for it.
 
 <!-- claim: cash/kept_state.py:chooses_its_state @2d177a27, cash/kept_state.py:left_out_attrs @fea60e7c -->
 A class of yours whose own `__getstate__`, `__reduce__` or `__reduce_ex__`,
