@@ -155,6 +155,11 @@ CALLEE_STATES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "_cash_callee_states", default=frozenset()
 )
 
+#: The call whose found entry is being checked (`CallRunner._try_get_cached`):
+#: the full state that check builds of its function is the state before
+#: its body, kept for a miss to store (`Call.full_state`).
+_CHECKED_CALL: contextvars.ContextVar[Any] = contextvars.ContextVar("_cash_checked_call", default=None)
+
 
 class Unkeyable(NamedTuple):
     """A call that gets no key, and the miss it is logged as."""
@@ -1558,23 +1563,38 @@ class CallRunner:
 
     def _full_closure_state(self, func_name: str) -> str | None:
         """`KeyBuilder.full_closure_state` of cached function *func_name*
-        now, for a ``full_state`` trace item; None when there is none."""
+        now, for a ``full_state`` trace item; None when there is none.
+        Built while the entry a call of *func_name* found is checked, it is
+        that call's state before its body: kept on it (`Call.full_state`)."""
         spec = self._registry.cached.get(func_name)
         if spec is None:
             return None
         try:
-            return self._keys.full_closure_state(spec)
+            state = self._keys.full_closure_state(spec)
         except Exception:  # noqa: BLE001 - fails closed: a state that cannot be built is not the one recorded
-            return None
+            state = None
+        checked = _CHECKED_CALL.get()
+        if checked is not None and checked[0] is spec and checked[1].full_state is None:
+            checked[1].full_state = (state,)
+        return state
 
-    def _closure_check(self, spec: CachedFunction) -> tuple[list | None, str]:
+    def _closure_check(self, spec: CachedFunction, call: Call) -> tuple[list | None, str]:
         """The trace an entry of a call keyed with the classes of module data
         by their surface (`BuiltKey.narrowed`) is stored with when its own
         trace is missing or could not be built: its state with those classes
         keyed by all their code (``full_state``), checked again on every
         lookup, so nothing the key left to the trace goes unchecked. ``(None,
-        why)`` when that state cannot be built: the call is not stored."""
-        state = self._full_closure_state(spec.name)
+        why)`` when that state cannot be built: the call is not stored.
+
+        The state is the one built before the body (`Call.full_state`), as
+        the key is, since a later call checks it before its body too. Built
+        after the body, it held what the body changed: an attribute bound
+        on the instance a bound method holds (NiMARE's ``self._fit``),
+        which no call has before its body, so the entry was never served.
+        What the body changes is judged after it, as for any call (an
+        attribute it binds is stored and replayed, `attribute_changes`)."""
+        pre = call.full_state
+        state = pre[0] if pre is not None else self._full_closure_state(spec.name)
         if state is None:
             return None, "cash could not key the code of the classes it reads from module data in full"
         return [("full_state", spec.name, state)], ""
@@ -1773,21 +1793,25 @@ class CallRunner:
         call.metadata = CacheMetadata.from_dict(raw_metadata) if raw_metadata is not None else None
         if pt is not None:
             _phases.close_window(pt, window)
-        hit = self._try_get_cached(
-            call.cache_key,
-            call.metadata,
-            cached_data,
-            call.call_start,
-            call.args_hash,
-            func_name,
-            call.ttl,
-            # One stored by its key when the trace a lazy import asked for
-            # was not needed (`finish_miss`) is served as such.
-            call.needs_trace and not call.trace_for_unread,
-            (args, kwargs),
-            call.content_keyed,
-            lambda: self._keys.carried_helpers_digest(spec, args, kwargs, call),
-        )
+        checked_token = _CHECKED_CALL.set((spec, call))
+        try:
+            hit = self._try_get_cached(
+                call.cache_key,
+                call.metadata,
+                cached_data,
+                call.call_start,
+                call.args_hash,
+                func_name,
+                call.ttl,
+                # One stored by its key when the trace a lazy import asked for
+                # was not needed (`finish_miss`) is served as such.
+                call.needs_trace and not call.trace_for_unread,
+                (args, kwargs),
+                call.content_keyed,
+                lambda: self._keys.carried_helpers_digest(spec, args, kwargs, call),
+            )
+        finally:
+            _CHECKED_CALL.reset(checked_token)
         call.cash_overhead = _perf_counter() - overhead_t0
         if pt is not None:
             _phases.mark(pt, _phases.CHECKS)
@@ -1824,6 +1848,11 @@ class CallRunner:
                 handed.ran_body = False
                 self._hand_back_entry(call, hit, call.metadata, getattr(call.metadata, "storage", None))
         else:
+            if call.narrowed and call.full_state is None:
+                # What an entry stored without a trace of its own is checked
+                # on (`_closure_check`), built now, before the body, as the
+                # key is and as the next call checks it.
+                call.full_state = (self._full_closure_state(func_name),)
             if call.needs_trace and call.narrowed and copies is None:
                 # Not for an iterator argument, whose key copy is read (that
                 # call's strict trace judges against its narrowed key alone).
@@ -2760,7 +2789,7 @@ class CallRunner:
             # Its key left the code of the classes module data holds to a
             # trace there is none of: stored with a check of that code in
             # full instead.
-            trace, untraced = self._closure_check(spec)
+            trace, untraced = self._closure_check(spec, call)
             call.closure_check = trace
             if untraced and is_one_shot_iterator(res):
                 return self._untraced(spec, call, untraced, res)

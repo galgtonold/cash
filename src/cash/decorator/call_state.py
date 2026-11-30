@@ -130,6 +130,7 @@ class Call:
         "trace_for_unread",
         "narrowed",
         "closure_check",
+        "full_state",
         "refusal_probe",
         "refusal_key",
         "args_fingerprinted",
@@ -201,6 +202,9 @@ class Call:
         #: its state with the classes of module data keyed in full.
         self.narrowed = False
         self.closure_check: list | None = None
+        #: ``(that state,)`` -- None when it could not be built -- as of
+        #: before the body (`CallRunner._closure_check`), once built.
+        self.full_state: tuple[str | None] | None = None
         #: Whether this call keeps or drops a refusal verdict once it is
         #: checked (`CallRunner._known_refusal`), and its `RefusalVerdicts`
         #: key when the lookup made one.
