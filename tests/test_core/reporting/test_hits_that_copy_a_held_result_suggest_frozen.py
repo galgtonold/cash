@@ -116,3 +116,13 @@ def test_a_frozen_function_is_not_told(cash_instance, any_copy_time):
 
     assert run(word_trie, 20, keep=True) == []
     assert logged(word_trie) == []
+
+
+def test_a_function_frozen_no_more_is_told_as_any_other(cash_instance, any_copy_time):
+    def word_trie():
+        return trie()
+
+    cash_instance.cache(frozen=True, assume_safe=True)(word_trie)()
+    plain = cash_instance.cache(assume_safe=True)(word_trie)
+    assert len(run(plain, 20, keep=True)) == 1
+    assert plain.cache_info()["misses"] == 0

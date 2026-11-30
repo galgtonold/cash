@@ -31,11 +31,20 @@ The same proofs hold a frozen result to its promise when it is passed on
 as an argument (`prove`, `verdict`; `decorator.frozen.FrozenResults.audit`):
 its watch is kept under a kind of its own (`value_watch.KIND_FROZEN`), so
 neither user lets go of the other's (`handed_copies.unwatch`).
+
+Whether an entry is frozen is the decorator's ``frozen=`` as it stands
+now, not as it stood when the entry was stored: the decorator says it for
+the key it reads (`declare`), and the tiers ask `entry_frozen`. Adding
+``frozen=True`` to a function hands its stored entries' hits one object at
+once; taking it off hands them copies again at once. Keys do not depend on
+it. A read nobody declared (`Cash` storage tools, the notebook) goes by the
+stored ``frozen`` field.
 """
 
 from __future__ import annotations
 
 import sys
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -49,12 +58,15 @@ __all__ = [
     "UNKNOWN",
     "Kept",
     "check",
+    "declare",
+    "entry_frozen",
     "keep",
     "let_go",
     "mutated_text",
     "on_changed",
     "prove",
     "release",
+    "undeclare",
     "verdict",
 ]
 
@@ -81,6 +93,36 @@ class Kept:
         self.proof = proof
         self.content = content
         self.stored: Any = None
+
+
+# -- what the decorator declares --------------------------------------------
+
+_DECLARED = threading.local()
+
+
+def declare(key: str | None, frozen: bool) -> tuple | None:
+    """Say that reads of *key* on this thread, until `undeclare`, are for a
+    function decorated ``frozen=`` *frozen* now. Returns what to hand
+    `undeclare`: a read can run a cached call of its own (an unpickled
+    object's ``__setstate__``), which declares and undeclares its own key."""
+    previous = getattr(_DECLARED, "entry", None)
+    _DECLARED.entry = (key, frozen) if key is not None else None
+    return previous
+
+
+def undeclare(previous: tuple | None) -> None:
+    """End the `declare` that returned *previous*."""
+    _DECLARED.entry = previous
+
+
+def entry_frozen(key: str, metadata: Any) -> bool:
+    """Is *key*'s entry, of *metadata*, one whose hits hand back one kept
+    object? What the decorator reading it declared (`declare`), else its
+    stored ``frozen`` field."""
+    declared = getattr(_DECLARED, "entry", None)
+    if declared is not None and declared[0] == key:
+        return declared[1]
+    return bool(metadata.get("frozen"))
 
 
 # -- numpy -------------------------------------------------------------------

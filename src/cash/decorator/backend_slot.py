@@ -6,6 +6,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Any
 
+from ..backends import frozen_handback
 from ..backends._base import effective_ttl
 from ..backends.factory import build_backend_from_config
 from ..exceptions import CacheBackendError
@@ -67,15 +68,22 @@ class BackendSlot:
         except Exception:
             logger.debug("No file digest table for this backend", exc_info=True)
 
-    def read(self, key: str) -> tuple[Any, Any]:
+    def read(self, key: str, frozen: bool) -> tuple[Any, Any]:
         """``backend.get(key)``, with a backend that cannot read (a server
         down, a disk gone) answering as a miss: like a failed store, a failed
-        lookup must not fail the call, which can still compute its result."""
+        lookup must not fail the call, which can still compute its result.
+
+        For a function decorated ``frozen=`` *frozen* now: a hit hands back
+        one kept object or a copy by that, not by what the entry was stored
+        with (`frozen_handback.declare`)."""
+        previous = frozen_handback.declare(key, frozen)
         try:
             return self.backend.get(key)
         except CacheBackendError as exc:
             logger.warning("cash: could not read %r from the cache, computing it instead: %s", key, exc)
             return None, None
+        finally:
+            frozen_handback.undeclare(previous)
 
     @property
     def built(self) -> CacheBackend | None:

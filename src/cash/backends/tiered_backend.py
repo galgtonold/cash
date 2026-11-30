@@ -12,7 +12,7 @@ from .. import _pandas_compat
 from .._type_memo import class_name
 from ..loaded_modules import loaded_module
 from ..sizing import memory_footprint, pickled_size_estimate
-from . import chunk_store, memory_backend, set_order, write_cost
+from . import chunk_store, frozen_handback, memory_backend, set_order, write_cost
 from ._base import MEASURED_ROUND_TRIP, CacheBackend, MetadataDict, entry_expired, store_seconds
 from ._writes import PendingWrites
 from .clear_watch import ClearWatcher
@@ -366,7 +366,7 @@ class TieredBackend(CacheBackend):
             # A ``frozen=True`` entry is kept by the RAM tier on its first
             # read, as the object every later hit hands back
             # (`frozen_handback`): read once per process.
-            frozen = i > 0 and metadata is not None and bool(metadata.get("frozen"))
+            frozen = i > 0 and metadata is not None and frozen_handback.entry_frozen(key, metadata)
             take_stream = getattr(backend, "take_read_stream", None) if frozen else None
             if want_stream is not None:
                 stream = backend.take_read_stream(key, value)

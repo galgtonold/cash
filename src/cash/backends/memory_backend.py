@@ -212,13 +212,14 @@ _MAX_HANDED = 8
 _MAX_FROZEN = 64
 
 
-def _keeps_frozen(metadata: MetadataDict) -> bool:
-    """Does an entry of *metadata* hand its hits one kept object
-    (``frozen=True``, `frozen_handback`)? Not one whose hit puts objects
-    back into the value or writes into the caller's arguments: that would
+def _keeps_frozen(key: str, metadata: MetadataDict) -> bool:
+    """Does *key*'s entry, of *metadata*, hand its hits one kept object
+    (``frozen=True`` as the decorator declares it now,
+    `frozen_handback.entry_frozen`)? Not one whose hit puts objects back
+    into the value or writes into the caller's arguments: that would
     change the kept object."""
     return bool(
-        metadata.get("frozen")
+        frozen_handback.entry_frozen(key, metadata)
         and not metadata.get("held_refs")
         and not metadata.get("result_ref")
         and not metadata.get("args_left")
@@ -281,12 +282,12 @@ def _snapshot(value: Any) -> _Pickled | None:
     return _pickled(value, part)
 
 
-def _read_bytes_premade(value: Any, metadata: MetadataDict) -> _Pickled | None:
+def _read_bytes_premade(key: str, value: Any, metadata: MetadataDict) -> _Pickled | None:
     """The pickle stream `InMemoryBackend.keep_read` just read *value* out
     of, for the store of a ``frozen=True`` entry (`_keeps_frozen`) to keep
     as it is; None for any other store. Taken once."""
     premade = getattr(_PREMADE, "entry", None)
-    if premade is None or premade[0] is not value or not _keeps_frozen(metadata):
+    if premade is None or premade[0] is not value or not _keeps_frozen(key, metadata):
         return None
     _PREMADE.entry = None
     return premade[1]
@@ -1506,7 +1507,7 @@ class InMemoryBackend(CacheBackend):
             entry = self._store.get(key)
             if entry is None or entry[0] is not metadata:
                 return holder[0]
-            frozen = _keeps_frozen(metadata)
+            frozen = _keeps_frozen(key, metadata)
             if not frozen and entry[1] is not kept:
                 return holder[0]
         if frozen:
@@ -1668,12 +1669,18 @@ class InMemoryBackend(CacheBackend):
         # Read without the lock: only a hint, checked again under it before
         # a copy is kept for the entry (`_keep_frozen`).
         entry = self._store.get(key)
-        stored = entry[1] if entry is not None and _keeps_frozen(entry[0]) else None
+        stored = entry[1] if entry is not None and _keeps_frozen(key, entry[0]) else None
         del entry
-        if stored is not None and key in self._frozen:
-            found = self._frozen_hit(key)
-            if found is not None:
-                return found
+        if key in self._frozen:
+            if stored is not None:
+                found = self._frozen_hit(key)
+                if found is not None:
+                    return found
+            else:
+                # Kept while the entry was frozen; ``frozen=True`` taken
+                # off since: this hit and the ones after get copies.
+                with self._lock:
+                    self._release_frozen(key)
         phase = phase_times.sub_begin(phase_times.READ_DECODE) if phase_times.ON else None
         try:
             metadata, value = self._get_copy(key)
@@ -1692,7 +1699,7 @@ class InMemoryBackend(CacheBackend):
                 phase_times.sub_end(phase)
         if type(value) is _ReadOut:
             if metadata is not None and stored is None:
-                self._tally_hit(metadata, value)
+                self._tally_hit(key, metadata, value)
             if value.reused:
                 # Handed out before and proved untouched since: its sets are
                 # laid out already.
@@ -1713,12 +1720,12 @@ class InMemoryBackend(CacheBackend):
             return metadata, self._keep_frozen(key, stored, holder)
         return metadata, value
 
-    def _tally_hit(self, metadata: MetadataDict, read: _ReadOut) -> None:
+    def _tally_hit(self, key: str, metadata: MetadataDict, read: _ReadOut) -> None:
         """Count a hit of a result kept as bytes for its function, and say
         CACHE-HIT-COPIES-HELD once its hits keep copying a held result
         (`held_copies_notice`)."""
         name = metadata.get("func_name")
-        if not name or held_copies_notice.blocks_frozen(metadata):
+        if not name or held_copies_notice.blocks_frozen(metadata, frozen_handback.entry_frozen(key, metadata)):
             return
         found = held_copies_notice.tally(self._held_tallies, name, read.cloned, read.seconds)
         if found is not None:
@@ -2157,7 +2164,7 @@ class InMemoryBackend(CacheBackend):
         # walked for its size nor copied: a frozenset of 60,000 words took
         # 130-370 ms so on the first hit of each process, to keep a second
         # copy beside the object the hits hand back (`_keep_frozen`).
-        read_bytes = _read_bytes_premade(value, metadata)
+        read_bytes = _read_bytes_premade(key, value, metadata)
         # Plain data is sized, checked and copied from ONE look at it: three
         # separate walks were most of promoting two million parsed rows here.
         plain = _plain_data.profile(value) if read_bytes is None else None

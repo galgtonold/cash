@@ -53,13 +53,12 @@ class Tally:
         self.told = False
 
 
-def blocks_frozen(metadata: Any) -> bool:
+def blocks_frozen(metadata: Any, frozen: bool) -> bool:
     """Whether an entry of *metadata* is one ``frozen=True`` would not hand
     back as one object (`memory_backend._keeps_frozen`), or is frozen
-    already: no hint for it."""
-    return bool(
-        metadata.get("frozen") or metadata.get("held_refs") or metadata.get("result_ref") or metadata.get("args_left")
-    )
+    already (*frozen*: as its function is decorated now,
+    `frozen_handback.entry_frozen`): no hint for it."""
+    return bool(frozen or metadata.get("held_refs") or metadata.get("result_ref") or metadata.get("args_left"))
 
 
 def tally(tallies: dict[str, Tally], name: str, copied: bool, seconds: float) -> Tally | None:

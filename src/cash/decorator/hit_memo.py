@@ -80,6 +80,7 @@ from .._type_memo import class_flags, class_mro, class_name
 from .._user_attrs import named_attr, plain_getattr
 from ..analysis import text_store
 from ..analysis.helper_code import own_code_is_user
+from ..backends import frozen_handback
 from ..jit_functions import is_jit_type, jit_python_function
 from ..loaded_modules import loaded_module
 from ..source_reading import own_source
@@ -2276,7 +2277,11 @@ class HitMemo:
         ram = hit.ram
         key = entry[E_KEY]
         if hit.copy:
-            md, value = ram.get(key)
+            previous = frozen_handback.declare(key, self.spec.frozen)
+            try:
+                md, value = ram.get(key)
+            finally:
+                frozen_handback.undeclare(previous)
             if md is None:
                 return MISS
             store = runner._store
