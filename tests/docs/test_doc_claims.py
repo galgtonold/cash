@@ -90,6 +90,11 @@ _ENV_ALLOWLIST: frozenset[str] = frozenset(
         # (cash.decorator.class_memo); read once at import, so not a setting.
         "CASH_CLASS_MEMO",
         "CASH_CLASS_MEMO_VERIFY",
+        # Switch the library versions remembered beside a state segment off,
+        # or check every reuse (cash.decorator.environment_fold); read once
+        # at import, so not a setting.
+        "CASH_LIBRARY_MEMO",
+        "CASH_LIBRARY_MEMO_VERIFY",
         # Turn every self-check on at once, and the checks of the analysis
         # memos, the watchers and the notebook's cell memos (cash._verify);
         # for contributors and CI, named on the contributing page only.

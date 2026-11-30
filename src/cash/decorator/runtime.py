@@ -616,10 +616,10 @@ class KeyBuilder:
         the rest (`_code_state_post`) built now."""
         memo = state_memo.memo_for(spec)
         if memo is None:
-            state_hash = self._code_state_pre(spec, chain, note=note)
-        else:
-            state_hash = memo.code_state(self, spec, chain, note)
-        return self._code_state_post(spec, state_hash, chain)
+            return self._code_state_post(spec, self._code_state_pre(spec, chain, note=note), chain)
+        served: list = []
+        state_hash = memo.code_state(self, spec, chain, note, served)
+        return self._code_state_post(spec, state_hash, chain, served[0] if served else None)
 
     def _code_state_now(self, spec: CachedFunction, chain: list[str], *, note: bool = False) -> str:
         """The state segment before anything the arguments decide: the
@@ -681,17 +681,21 @@ class KeyBuilder:
         chain.append(state_hash)
         return state_hash
 
-    def _code_state_post(self, spec: CachedFunction, state_hash: str, chain: list[str]) -> str:
+    def _code_state_post(
+        self, spec: CachedFunction, state_hash: str, chain: list[str], libraries: list | None = None
+    ) -> str:
         """The rest of the state segment, folded onto `_code_state_pre`'s
         digest on every call: the RNG epoch (its seed moves without any
         change to the program), the environment and the installed versions
         of the libraries the call reaches, and ``key=``. Kept out of the
         part `state_memo` serves, so a function that draws from a global
-        stream or reads a variable still has its code and globals served."""
+        stream or reads a variable still has its code and globals served.
+        *libraries* is the reused capture's slot for the library versions
+        (`state_memo._Capture.libraries`), when `_code_state_pre` was served."""
         func, func_name = spec.func, spec.name
         state_hash = self._rng.fold_rng_epoch(func_name, state_hash)
         chain.append(state_hash)
-        state_hash = self._environment.fold_environment(func, func_name, state_hash)
+        state_hash = self._environment.fold_environment(func, func_name, state_hash, libraries)
         chain.append(state_hash)
         if spec.arg_key is not None:
             # What decides the argument part is code too: a caller that

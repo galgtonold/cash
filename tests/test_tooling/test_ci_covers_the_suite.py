@@ -490,7 +490,12 @@ class TestTheSelfChecksRunNightly:
                 for m in re.findall(r'(?:environ\.get|getenv|_flag)\(\s*"(CASH_\w*VERIFY\w*)"', text)
                 if not m.endswith("_LOG")
             ]
-        assert {"CASH_HITPATH_VERIFY", "CASH_STATE_MEMO_VERIFY", "CASH_CLASS_MEMO_VERIFY"} <= own, own
+        assert {
+            "CASH_HITPATH_VERIFY",
+            "CASH_STATE_MEMO_VERIFY",
+            "CASH_CLASS_MEMO_VERIFY",
+            "CASH_LIBRARY_MEMO_VERIFY",
+        } <= own, own
         assert {"CASH_ANALYSIS_MEMO_VERIFY", "CASH_CWATCH_VERIFY"} <= own, own
         assert not direct, f"read from the environment past cash._verify: {direct}"
 

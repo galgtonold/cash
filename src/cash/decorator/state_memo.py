@@ -76,7 +76,7 @@ import os
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .. import _native, _verify
@@ -275,6 +275,11 @@ class _Capture:
     #: Did every environment fold go through `ENVIRONMENT_FOLDED`? (False
     #: when one ran in another thread, or a read answered twice.)
     env_complete: bool = True
+    #: The installed library versions the rest of the segment folded on a
+    #: reuse of this capture, with the stamp they were read at
+    #: (`EnvironmentFold.library_versions`): empty until then. Not part of
+    #: what the fold left behind, so not compared by the verify mode.
+    libraries: list = field(default_factory=list, compare=False)
 
 
 def _mode(name: str, note: bool) -> tuple | None:
@@ -601,8 +606,10 @@ class StateMemo:
         self.world, self.gen = _world_epoch(), gen
         return True
 
-    def code_state(self, keys: Any, spec: CachedFunction, chain: list, note: bool) -> str:
-        """`KeyBuilder._code_state_pre`, served from the memo when it holds."""
+    def code_state(self, keys: Any, spec: CachedFunction, chain: list, note: bool, served: list | None = None) -> str:
+        """`KeyBuilder._code_state_pre`, served from the memo when it holds.
+        A reuse appends to *served* the capture's `_Capture.libraries`: what
+        the rest of the segment may remember under the same proof."""
         build_now = keys._code_state_pre
         mode = _mode(spec.name, note)
         if mode is None:
@@ -627,6 +634,8 @@ class StateMemo:
             if cap is not None:
                 _apply(cap, chain)
                 _env_replay(cap.env)
+                if served is not None:
+                    served.append(cap.libraries)
                 STATS["reused"] += 1
                 self.reused_since_scan += 1
                 if VERIFY:

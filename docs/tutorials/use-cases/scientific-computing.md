@@ -168,7 +168,7 @@ run. Edit the simulation and everything after it recomputes, as it should.
 
 ## Reproducibility over months
 
-- <!-- claim: cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @9c6400f4 -->
+- <!-- claim: cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @a23ef80f -->
   **Pin your libraries.** cash does not read numpy's or your solver's code;
   it puts each library's installed version in the key. An upgrade recomputes
   every call that uses the library, so pin versions to keep the cache, and

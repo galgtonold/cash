@@ -455,7 +455,9 @@ the same watchers show nothing it reads moved and cash's own state it reads
 for a function with ignored parameters too, as the segment reads no
 argument; not for one with a `key=` function. A segment
 that read the random seed state or an environment variable is not
-remembered.
+remembered. Which installed libraries the call reaches, and their
+versions, are remembered with a segment and served with it, and worked out
+again once a module is imported, replaced or reloaded.
 <!-- claim: cash/decorator/key_values.py:left_out_whole @78b8afc2, cash/decorator/hit_memo.py:_Scan.global_value @db3de99d -->
 A global the key leaves out because its object holds a lock among its
 attributes ([above](#what-goes-into-the-state)) is watched only for what

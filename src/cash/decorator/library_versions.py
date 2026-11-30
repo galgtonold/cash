@@ -1055,9 +1055,15 @@ def _keep_closures() -> None:
             _save_map(_SHARED_FINGERPRINT, None, dict(_SAVED_CLOSURES))
 
 
+#: Moved by `forget`: a list of versions remembered before it
+#: (`environment_fold`) is read again.
+GENERATION = [0]
+
+
 def forget() -> None:
     """Read the installed distributions again (tests that install one)."""
     global _DISTS_BY_TOP, _SLOT_FINGERPRINT, _SHARED_FINGERPRINT, _SAVED_CLOSURES, _CLOSURES_ADDED
+    GENERATION[0] += 1
     _DISTS_BY_TOP = None
     _SLOT_FINGERPRINT = None
     _SHARED_FINGERPRINT = None

@@ -22,6 +22,7 @@ SWITCHES = [
     "CASH_HITPATH_VERIFY",
     "CASH_STATE_MEMO_VERIFY",
     "CASH_CLASS_MEMO_VERIFY",
+    "CASH_LIBRARY_MEMO_VERIFY",
     "CASH_ANALYSIS_MEMO_VERIFY",
     "CASH_CWATCH_VERIFY",
     "CASH_VERIFY_INCREMENTAL_SIM",
@@ -31,7 +32,7 @@ SCRIPT = """
 import json
 from cash import _native, value_watch
 from cash.analysis import tree_memo
-from cash.decorator import class_memo, hit_memo, state_memo
+from cash.decorator import class_memo, environment_fold, hit_memo, state_memo
 from cash.notebook.upstream import cell_memo
 
 print(json.dumps({
@@ -39,6 +40,7 @@ print(json.dumps({
     "CASH_HITPATH_VERIFY": hit_memo.VERIFY,
     "CASH_STATE_MEMO_VERIFY": state_memo.VERIFY,
     "CASH_CLASS_MEMO_VERIFY": class_memo.VERIFY,
+    "CASH_LIBRARY_MEMO_VERIFY": environment_fold.VERIFY,
     "CASH_ANALYSIS_MEMO_VERIFY": tree_memo.VERIFY,
     "CASH_CWATCH_VERIFY": value_watch.VERIFY,
     "CASH_VERIFY_INCREMENTAL_SIM": cell_memo.verify_requested(),
@@ -46,7 +48,12 @@ print(json.dumps({
 """
 
 #: The checks of layers that exist only with the C extension.
-NEED_EXTENSION = {"CASH_HITPATH_VERIFY", "CASH_STATE_MEMO_VERIFY", "CASH_CLASS_MEMO_VERIFY"}
+NEED_EXTENSION = {
+    "CASH_HITPATH_VERIFY",
+    "CASH_STATE_MEMO_VERIFY",
+    "CASH_CLASS_MEMO_VERIFY",
+    "CASH_LIBRARY_MEMO_VERIFY",
+}
 
 
 def _checks(tmp_path, **env):

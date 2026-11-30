@@ -365,7 +365,7 @@ last use; `cash inspect --function NAME` lists one function's entries. See the
 With a bare `@cash.cache`, a call recomputes when anything in the first list
 changed. The second list is what cash does not see, and what to do about it.
 
-<!-- claim: cash/dependency_state.py:DependencyStateHasher.compute @1738c84b, cash/decorator/runtime.py:CallRunner._analyze_dependencies @6f5bcbac, cash/decorator/globals_fold.py:GlobalsFold.fold_read_globals @cb57665a, cash/decorator/code_args.py:CodeArgs.fold_code_args @28d2e865, cash/decorator/runtime.py:KeyBuilder.held_by_name_for @f5d8cae7, cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @9c6400f4, cash/decorator/library_reads.py:changed @e14c794d -->
+<!-- claim: cash/dependency_state.py:DependencyStateHasher.compute @1738c84b, cash/decorator/runtime.py:CallRunner._analyze_dependencies @6f5bcbac, cash/decorator/globals_fold.py:GlobalsFold.fold_read_globals @cb57665a, cash/decorator/code_args.py:CodeArgs.fold_code_args @28d2e865, cash/decorator/runtime.py:KeyBuilder.held_by_name_for @f5d8cae7, cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @a23ef80f, cash/decorator/library_reads.py:changed @e14c794d -->
 <div class="grid cards" markdown>
 
 -   **Tracked for you: a change recomputes**

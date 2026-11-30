@@ -258,7 +258,7 @@ that code is yours. Yours means:
   cached function in `mytool.jobs` is keyed by the code it calls anywhere in
   `mytool`, even when `mytool` is installed with a plain `pip install`.
 
-<!-- claim: cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @9c6400f4 -->
+<!-- claim: cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @a23ef80f -->
 Any other code in `site-packages` is a library, and that includes your team's
 internal package when it is installed with a plain `pip install`. cash does not
 read a library's code; it puts the library's installed version in the key. So

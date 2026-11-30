@@ -4,6 +4,7 @@ two differ.
 
 Each has a switch of its own (``CASH_HITPATH_VERIFY``,
 ``CASH_STATE_MEMO_VERIFY``, ``CASH_CLASS_MEMO_VERIFY``,
+``CASH_LIBRARY_MEMO_VERIFY``,
 ``CASH_ANALYSIS_MEMO_VERIFY``, ``CASH_CWATCH_VERIFY``,
 ``CASH_VERIFY_INCREMENTAL_SIM``). ``CASH_VERIFY=1`` turns on every one that
 is not set itself, so one variable runs a test suite with all of them; a

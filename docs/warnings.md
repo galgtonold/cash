@@ -1346,7 +1346,7 @@ cannot see: the decorator warns, and a notebook statement calling it runs
 every time. A helper built so that only computes on its arguments is cached
 as before.
 
-<!-- claim: cash/effects.py:environment_input @3b23d3f4, cash/decorator/environment_fold.py:EnvironmentFold.fold_environment @db1c6b07 -->
+<!-- claim: cash/effects.py:environment_input @3b23d3f4, cash/decorator/environment_fold.py:EnvironmentFold.fold_environment @3b2635d0 -->
 <!-- claim: cash/analysis/purity_flow.py:is_log_helper @6bf250bd, cash/analysis/ambient_reads.py:log_helper_names @8960a844 -->
 <!-- claim: cash/analysis/ambient_reads.py:clock_helper_read @a0285688 -->
 An environment read with the name written out (`os.getenv("TENANT")`,

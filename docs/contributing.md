@@ -208,7 +208,8 @@ python scripts/doc_numbers.py --update
 explains claim anchors, skipped examples and derived numbers.
 
 **Changing a memo or a fast path:** cash keeps many answers between calls
-(the key of a hit met again, the code part of a key, what a class folds to,
+(the key of a hit met again, the code part of a key and the library versions
+beside it, what a class folds to,
 a stored analysis, a watched value's digest, a simulated cell), and each
 must give what the slow path gives. Each has a switch that works the answer
 out again behind every reuse and raises when the two differ. `CASH_VERIFY=1`
@@ -224,6 +225,7 @@ CASH_VERIFY=1 pytest tests/test_core/globals_and_closures \
 | `CASH_HITPATH_VERIFY` | a hit served without building its key, and a helper fold reused | `HitMemoMismatch` |
 | `CASH_STATE_MEMO_VERIFY` | the remembered code part of a key | `StateMemoMismatch` |
 | `CASH_CLASS_MEMO_VERIFY` | what a class folds to | `ClassMemoMismatch` |
+| `CASH_LIBRARY_MEMO_VERIFY` | the installed library versions remembered beside a code part | `LibraryMemoMismatch` |
 | `CASH_ANALYSIS_MEMO_VERIFY` | analysis answers reused in a process or read from the cache folder | `StoredReportMismatch` and its siblings |
 | `CASH_CWATCH_VERIFY` | a digest the C extension's watchers call unchanged | `WatchMismatch` |
 | `CASH_VERIFY_INCREMENTAL_SIM` | a notebook cell's simulation reused after an edit | fails the test (`tests/conftest.py`) |
