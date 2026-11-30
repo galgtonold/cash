@@ -20,9 +20,12 @@ and fail without the fix.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from cash import Cash, InMemoryBackend
+from cash.lineage_tag import set_tags
 
 
 def _cash() -> Cash:
@@ -142,23 +145,51 @@ def test_decorator_restart_survives_relineaged_dataframe(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# regression guard: a lineage-only custom object (no content hasher) still
-# short-circuits on lineage (test_lineage_custom_object.py contract).
+# A custom object (no content hasher) is keyed by what it holds too: its tag
+# names the statement that made it, and stands in only when the content
+# cannot be keyed.
 # ---------------------------------------------------------------------------
 
 
-def test_custom_object_without_content_hasher_still_uses_lineage():
+class Blob:
+    def __init__(self, payload):
+        self.payload = payload
+
+
+class Held:
+    def __init__(self):
+        self.lock = threading.Lock()
+
+
+def _tag(obj, value: str) -> None:
+    """Tag *obj* as the notebook's statement layer does: in the side table,
+    not in the object's ``__dict__``."""
+    set_tags(obj, _cash_lineage_hash=value, _cash_lineage_src="statement")
+
+
+def test_custom_object_without_content_hasher_keys_by_content_not_lineage():
     c = _cash()
-
-    class Blob:
-        def __init__(self, payload):
-            self.payload = payload
-
     b1 = Blob([1, 2, 3])
-    b2 = Blob([9, 9, 9])  # different payload, but forced-equal lineage
-    _set_lineage(b1, "shared")
-    _set_lineage(b2, "shared")
+    b2 = Blob([1, 2, 3])  # equal, made by another statement
+    b3 = Blob([9, 9, 9])  # different, with b1's tag
+    _tag(b1, "cell-1")
+    _tag(b2, "cell-2")
+    _tag(b3, "cell-1")
 
-    # No builtin/registered hasher for Blob -> lineage is authoritative, so the
-    # two share a key (the notebook lineage short-circuit is preserved).
     assert c._args.hash_payload((b1,), {}) == c._args.hash_payload((b2,), {})
+    assert c._args.hash_payload((b1,), {}) != c._args.hash_payload((b3,), {})
+    assert c._args.hash_payload((b1,), {}) == c._args.hash_payload((Blob([1, 2, 3]),), {})
+
+
+def test_custom_object_whose_content_cannot_be_keyed_stands_by_its_lineage():
+    c = _cash()
+    h1, h2, h3 = Held(), Held(), Held()
+    _tag(h1, "cell-1")
+    _tag(h2, "cell-1")
+    _tag(h3, "cell-2")
+
+    assert c._args.hash_payload((h1, 1), {}) == c._args.hash_payload((h2, 1), {})
+    assert c._args.hash_payload((h1, 1), {}) != c._args.hash_payload((h3, 1), {})
+    assert c._args.hash_payload((h1, 1), {}) != c._args.hash_payload((h1, 2), {})
+    with pytest.raises(TypeError):
+        c._args.hash_payload((Held(),), {})  # no tag: nothing keys it
