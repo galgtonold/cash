@@ -3123,14 +3123,17 @@ made by `exec`, or in a `%%time` cell, whose text IPython does not keep) is
 said to change "what its unreadable text changes", and the statement runs
 every time; define it in a cell or a module of its own.
 
-<!-- claim: cash/notebook/statement/unseen_writes.py:unreadable_changers @30f79103, cash/analysis/helper_code.py:unseen_reads @5688ee75 -->
+<!-- claim: cash/notebook/statement/unseen_writes.py:unreadable_changers @30f79103, cash/analysis/helper_code.py:unseen_reads @5688ee75, cash/notebook/statement/processor.py:StatementProcessor._tell_unreadable_changers @99f0aa70 -->
 Such a function is let through only when its compiled code shows it changes
 nothing and reads nothing a key misses: it reads no attribute, imports
 nothing, and calls nothing but its arguments and builtins such as `len`.
 `exec("def helper(x):\n    return x + os.environ['MODE']", ns)` reads an
 attribute, so a statement calling it runs every time, waived or not, and a
 changed `MODE` is not served its old value. The message then says what it
-"reads or changes" cannot be told.
+"reads or changes" cannot be told. On a statement that carries
+`# @cash:assume-safe`, the fix does not offer the waiver again: it says that
+a waiver cannot cover a function whose code cash cannot read, and that the
+fix is to define the function in a cell or a file.
 
 Without that record, a value too big to look through (more than 20,000
 objects to open, two million items of lists, dicts and arrays of objects to

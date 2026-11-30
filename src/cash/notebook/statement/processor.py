@@ -2268,15 +2268,24 @@ class StatementProcessor:
 
     def _tell_unreadable_changers(self, run: StatementRun, what: str) -> None:
         """Warn, once per statement, that it calls a function whose text
-        cannot be read (`unreadable_changers`): it runs every time."""
+        cannot be read (`unreadable_changers`): it runs every time, waived
+        or not, so a statement that carries the waiver is not told to add
+        it."""
         said = f"unreadable\n{run.code}"
         if said in self._unseen_warned:
             return
         self._unseen_warned.add(said)
-        fix = (
-            "define the function in a cell or a file instead of through exec or a compiled string, or put "
-            "'# @cash:assume-safe' on the statement if what it changes does not matter."
-        )
+        if attribute_or(run.annotation, "assume_safe", False):
+            fix = (
+                "define the function in a cell or a file instead of through exec or a compiled string. "
+                "The '# @cash:assume-safe' on the statement does not cache it: a waiver cannot cover a "
+                "function whose code cash cannot read."
+            )
+        else:
+            fix = (
+                "define the function in a cell or a file instead of through exec or a compiled string, or put "
+                "'# @cash:assume-safe' on the statement if what it changes does not matter."
+            )
         log_diagnostic(logger, "NOTEBOOK-UNSEEN-WRITES", what, fix)
         warn_diagnostic(CashWarning, "NOTEBOOK-UNSEEN-WRITES", what, fix)
 

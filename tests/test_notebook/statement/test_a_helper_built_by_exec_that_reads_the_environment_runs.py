@@ -123,3 +123,38 @@ def test_one_that_only_computes_on_its_argument_is_cached(cash_magics, statement
     again, _ = _run(statement_processor, "r = helper(3)", _PERSIST)
     assert said == []
     assert again["status"] != CacheStatus.COMPUTED, again.get("uncacheable_reasons")
+
+
+def _fixes(processor, code, annotation):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        processor.process_statement(code, annotation=annotation)
+    return [str(w.message) for w in caught if getattr(w.message, "code", None) == "NOTEBOOK-UNSEEN-WRITES"]
+
+
+def test_a_waived_statement_is_not_told_to_add_the_waiver(cash_magics, statement_processor):
+    """The waiver does not cache the statement, so the fix does not offer
+    it, and says why it cannot cover the helper."""
+    _cell(cash_magics, BUILT.format(text="def helper(x):\n    return x + os.environ['CASH_T_EXEC_MODE']"))
+    (said,) = _fixes(statement_processor, "r = helper('1')", _WAIVED)
+    fix = said.split("Fix:", 1)[1]
+    assert "define the function in a cell or a file" in fix
+    assert "or put '# @cash:assume-safe'" not in fix
+    assert "a waiver cannot cover a function whose code cash cannot read" in fix
+
+
+def test_an_unwaived_statement_is_offered_the_waiver(cash_magics, statement_processor):
+    """Control: without the waiver the fix still names it."""
+    _cell(cash_magics, BUILT.format(text="def helper(x):\n    return x + os.environ['CASH_T_EXEC_MODE']"))
+    (said,) = _fixes(statement_processor, "r = helper('1')", _PERSIST)
+    assert "or put '# @cash:assume-safe' on the statement" in said.split("Fix:", 1)[1]
+
+
+def test_the_warning_is_said_once_for_each_statement(cash_magics, statement_processor):
+    """Two statements calling one helper are each told once; running one
+    of them again tells it nothing new."""
+    _cell(cash_magics, BUILT.format(text="def helper(x):\n    return x + os.environ['CASH_T_EXEC_MODE']"))
+    first = _fixes(statement_processor, "r1 = helper('1')", _PERSIST)
+    second = _fixes(statement_processor, "r3 = helper('2')", _WAIVED)
+    again = _fixes(statement_processor, "r1 = helper('1')", _PERSIST)
+    assert (len(first), len(second), again) == (1, 1, [])
