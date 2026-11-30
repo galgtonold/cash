@@ -30,7 +30,7 @@ _MEMO: dict = {}
 
 def _parse_dict(path):
     if path not in _MEMO:
-        _MEMO[path] = _parse_plain(path)
+        _MEMO[path] = _parse_plain(path)  # @cash:assume-safe: a memo of the parse
     return _MEMO[path]
 
 

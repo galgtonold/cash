@@ -131,17 +131,15 @@ def test_an_unrelated_global_does_not_invalidate(disk_cash):
 # --- the regression the old exclusion existed to prevent ------------------- #
 
 
-def test_an_accumulator_converges_instead_of_missing_forever(disk_cash):
-    """A callee that MUTATES the global must not miss forever.
-
-    Folding a value the call itself moves would key every entry on the previous
-    call's output. The decorator has no perpetual-miss guard, so that would
-    recompute AND write a new entry every call, without bound.
-
-    Expected shape: one learning miss, then stable. `[1, 2, 2, 2, 2]` — call 1
-    runs, call 2 misses because the key changed when the name was demoted, and
-    calls 3+ hit.
+def test_an_accumulator_a_callee_fills_runs_uncached(disk_cash, monkeypatch):
+    """A callee that changes in place the global the function hands it, and
+    reads (``mutate(ACC)`` returns ``len(ACC)``), returns another result on
+    every call in plain Python: 1, 2, 3, ... Folding the value would key each
+    entry on the previous call's output and miss forever; demoting it served
+    the second result for good. The call that shows the change is not stored,
+    and every later call runs uncached, with one IMPURE-SCOPE-MUTATION.
     """
+    monkeypatch.setattr("cash.decorator.store.other_thread_alive", lambda *a, **k: False)
     ns = _make_module_ns()
     ns["ACC"] = []
 
@@ -150,15 +148,13 @@ def test_an_accumulator_converges_instead_of_missing_forever(disk_cash):
         warnings.simplefilter("always")
         vals = [fn() for _ in range(5)]
 
-    assert vals[2:] == [vals[2]] * 3, f"never converged: {vals}"
-    assert len(ns["ACC"]) <= 2, f"accumulator kept growing: {ns['ACC']}"
+    assert vals == [1, 2, 3, 4, 5]
+    assert len(ns["ACC"]) == 5
     ours = [
-        w
-        for w in caught
-        if issubclass(w.category, CashImpurityWarning) and "modifies the module global" in str(w.message)
+        w for w in caught if issubclass(w.category, CashImpurityWarning) and "IMPURE-SCOPE-MUTATION" in str(w.message)
     ]
     assert len(ours) == 1, f"expected exactly one warning, got {len(ours)}"
-    assert "'ACC'" in str(ours[0].message)
+    assert "'cash_test_ns.ACC'" in str(ours[0].message)
 
 
 # --- helpers --------------------------------------------------------------- #
@@ -263,8 +259,10 @@ def test_a_capture_read_without_a_call_still_invalidates(disk_cash, kind, expect
     assert inner() == expected
 
 
-def test_a_mutated_capture_converges_instead_of_missing_forever(disk_cash):
-    """The closure twin of the accumulator control. Same trap, same fallback."""
+def test_a_capture_a_callee_fills_runs_uncached(disk_cash, monkeypatch):
+    """The closure twin of the accumulator: every call returns what plain
+    Python returns."""
+    monkeypatch.setattr("cash.decorator.store.other_thread_alive", lambda *a, **k: False)
     acc: list = []
 
     def bump(x):
@@ -279,8 +277,8 @@ def test_a_mutated_capture_converges_instead_of_missing_forever(disk_cash):
         warnings.simplefilter("always")
         vals = [inner() for _ in range(5)]
 
-    assert vals[2:] == [vals[2]] * 3, f"never converged: {vals}"
-    assert len(acc) <= 2, f"capture kept growing: {acc}"
+    assert vals == [1, 2, 3, 4, 5]
+    assert len(acc) == 5
     ours = [
         w for w in caught if issubclass(w.category, CashImpurityWarning) and "variable it captures" in str(w.message)
     ]

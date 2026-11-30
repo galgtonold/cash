@@ -142,7 +142,7 @@ if TYPE_CHECKING:
     from .function_identity import OwnSourcePins
     from .globals_fold import GlobalsFold
     from .method_deps import MethodClassDeps
-    from .purity_checks import PurityChecks
+    from .purity_checks import LearnedMutations, PurityChecks
     from .registry import FunctionRegistry
     from .reporting import CallLog, Notices
     from .rng import RngWatch
@@ -396,6 +396,10 @@ def _ledger_moved(before: dict, after: dict | None, watch: Any) -> bool:
     return False
 
 
+def _first_three(found: list[str]) -> str:
+    return ", ".join(found[:3]) + (f" and {len(found) - 3} more" if len(found) > 3 else "")
+
+
 class KeyBuilder:
     """The cache key of a call: the state segment folded from the function's
     code, closure, defaults, globals, files, RNG epoch and environment, then
@@ -416,8 +420,10 @@ class KeyBuilder:
         state_hasher: DependencyStateHasher,
         misses: MissHistory,
         notices: Notices,
+        mutations: LearnedMutations,
     ) -> None:
         self._registry = registry
+        self._mutations = mutations
         self._args = args
         self._method_deps = method_deps
         self._pins = pins
@@ -486,14 +492,17 @@ class KeyBuilder:
 
     def _rebinds_its_scope(self, spec: CachedFunction) -> MissReason | None:
         """Why a call of a function that rebinds a module global or a
-        variable it closes over runs uncached (`scope_writes`), warned about
-        once; None when the code it runs rebinds none, or every such write
-        is waived.
+        variable it closes over, or changes one in place that it also reads,
+        runs uncached (`scope_writes`), warned about once; None when the code
+        it runs does neither, or every such write is waived.
 
-        ``global N; N = N + 1``: plain Python reads what the last call left
-        and returns another result each time. The key leaves a written name
-        out, and a hit would skip the write, so the first result was served
-        for good and the counter stopped. ``assume_safe=True`` says the
+        ``global N; N = N + 1`` or ``LOG.append(x); return len(LOG)``: plain
+        Python reads what the last call left and returns another result each
+        time. The key leaves a written name out, and a hit would skip the
+        write, so the first result was served for good and the counter
+        stopped. A change in place seen only at run time (a helper handed the
+        global appends to it, `PurityChecks.learn_mutating_captures`) counts
+        from the call that showed it. ``assume_safe=True`` says the
         function's writes may be skipped and keeps it cached;
         ``strict=True`` raises `CashImpureFunctionError`.
         """
@@ -502,31 +511,43 @@ class KeyBuilder:
         if mode == "silent":
             return None
         try:
-            found = scope_writes.unwaived_writes(self._registry.code_functions(spec.func, func_name))
+            functions = self._registry.code_functions(spec.func, func_name)
+            found = scope_writes.unwaived_writes(functions)
+            changed = [] if found else scope_writes.inplace_changes_read(functions)
         except Exception:  # fails closed: cannot tell what it rebinds: run uncached
             logger.debug("scope-write check failed for %s", func_name, exc_info=True)
-            found = ["what it rebinds (its code could not be read)"]
-        if not found:
-            return None
-        what = ", ".join(found[:3]) + (f" and {len(found) - 3} more" if len(found) > 3 else "")
+            found, changed = ["what it rebinds (its code could not be read)"], []
+        if not found and not changed:
+            seen = self._mutations.moves_read(plain_getattr(spec.func, "__code__", None))
+            if seen is None:
+                return None
+            changed = [seen]
+        what = _first_three(found or changed)
+        verb = "rebinds" if found else "changes in place"
         if mode == "strict":
             raise CashImpureFunctionError(
-                f"@cash.cache(strict=True) on {func_name}: it rebinds {what}, so a cache hit would "
+                f"@cash.cache(strict=True) on {func_name}: it {verb} {what}, so a cache hit would "
                 f"return what the first call returned and skip the change."
             )
+        if found:
+            message = (
+                f"@cash.cache on {func_name}: it rebinds {what}. Plain Python reads the new value on the "
+                f"next call, which the cache key does not hold and a cache hit would not set, so calls run "
+                f"uncached."
+            )
+            key, reason = "scope_write", f"it rebinds {what}, so the call ran uncached"
+        else:
+            message = scope_writes.inplace_message(func_name, what)
+            key, reason = "scope_inplace", f"it changes in place {what}, which it reads, so the call ran uncached"
         self._notices.warn_once(
             CashImpurityWarning,
             func_name,
-            "scope_write",
-            f"@cash.cache on {func_name}: it rebinds {what}. Plain Python reads the new value on the "
-            f"next call, which the cache key does not hold and a cache hit would not set, so calls run "
-            f"uncached.",
+            key,
+            message,
             code="IMPURE-SCOPE-MUTATION",
-            fix="pass the value in as an argument and return the new one; or, if a cache hit may skip "
-            "the change and return what the first call returned, put `# @cash:assume-safe` on the line "
-            "that makes it; @cash.cache(assume_safe=True) waives the whole function.",
+            fix=scope_writes.SCOPE_WRITE_FIX,
         )
-        return MissReason(MissKind.SCOPE_WRITE, f"it rebinds {what}, so the call ran uncached")
+        return MissReason(MissKind.SCOPE_WRITE, reason)
 
     def split_for_key(self, spec: CachedFunction, args: tuple, kwargs: dict) -> _KeyCopies | None:
         """`split_for_key` with this cache's registered hashers."""

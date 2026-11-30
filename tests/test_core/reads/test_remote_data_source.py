@@ -351,7 +351,7 @@ class TestAsACacheDependency:
 
         @cash.cache(depends_on=[RemoteFileDataSource(origin.url)])
         def load():
-            calls.append(1)
+            calls.append(1)  # @cash:assume-safe
             return len(calls)
 
         assert load() == 1

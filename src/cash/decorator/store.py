@@ -33,6 +33,7 @@ from ..lineage_tag import own_tag, set_tags
 from ..rewrite_in_place import ArgumentsLeft, ResultIsArgument
 from ..sizing import estimate_object_size
 from ..tracking.randomness import CashRandomnessWarning
+from ..tracking.trace_recorder import other_thread_alive
 from ..value_types import IMMUTABLE_PRIMS
 from .arg_hashing import LINEAGE_SRC_DECORATOR, LINEAGE_SRC_FROZEN, call_polars, content_only
 from .cache_metadata import CacheMetadata
@@ -311,7 +312,12 @@ class ResultStore:
         watched_moved = False
         rebound = self._purity.rebound_globals(func, watch_identities) if watch_identities else []
         if capture_watch is not NO_WATCH:
-            watched_moved = self._purity.learn_mutating_captures(func, func_name, capture_watch, rebound)
+            alone = not inspect.iscoroutinefunction(func) and not other_thread_alive(None)
+            watched_moved = self._purity.learn_mutating_captures(func, func_name, capture_watch, rebound, alone)
+        if refusal is None and capture_watch is not NO_WATCH:
+            changed = self._purity.moves_what_it_reads(func)
+            if changed is not None:
+                refusal = f"it changed in place {changed}, which it also reads, and a hit would not"
         if refusal is None and rebound:
             refusal = f"it bound an attribute of the global {rebound[0]!r} to a new object, which a hit would not do"
         if refusal is None and self._purity.refuses_identity_coupled(func_name, res):

@@ -237,7 +237,11 @@ def run(obj, name, y):
 
 w = worker.Worker()
 results = [run(w, sys.argv[1], 4) for _ in range(2)]
-reasons = [m["message"] for m in run.cache_info()["warnings"] if m["code"] == "KEY-UNTRACKABLE-DEP"]
+reasons = [
+    m["message"]
+    for m in run.cache_info()["warnings"]
+    if m["code"] in ("KEY-UNTRACKABLE-DEP", "IMPURE-SCOPE-MUTATION")
+]
 print(json.dumps({"results": results, "HEAP": worker.HEAP, "reasons": reasons}))
 """
 
@@ -245,7 +249,9 @@ print(json.dumps({"results": results, "HEAP": worker.HEAP, "reasons": reasons}))
 def test_a_method_of_an_arguments_class_changing_a_global_is_checked_too(tmp_path):
     """The code of a method an argument's class holds is in the key
     (`code_trace.folded_codes`) and its findings are not judged again; the
-    globals it reads are still checked for a change the call made."""
+    globals it reads are still checked for a change the call made: by the
+    trace, or, as the method hands the list it reads to ``heappush``, by
+    the check that runs a call changing a list it reads uncached."""
     (tmp_path / "worker.py").write_text(textwrap.dedent(_WORKER), encoding="utf-8")
     (tmp_path / "by_method.py").write_text(textwrap.dedent(_BY_METHOD), encoding="utf-8")
     for _ in range(2):
@@ -253,4 +259,4 @@ def test_a_method_of_an_arguments_class_changing_a_global_is_checked_too(tmp_pat
         got = json.loads(lines[-1])
         assert lines.count("ran") == 2
         assert got["HEAP"] == [4, 4]
-        assert any("modifies the module global 'worker.HEAP'" in r for r in got["reasons"]), got["reasons"]
+        assert any("the module global 'worker.HEAP'" in r for r in got["reasons"]), got["reasons"]

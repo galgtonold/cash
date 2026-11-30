@@ -18,6 +18,25 @@ line, alone above it, on its ``global`` / ``nonlocal`` line, or on the
 ``def`` line) is the user's word that a hit may skip it, as for a file
 write: such a function is cached as before, and ``assume_safe=True`` on the
 decorator waives them all.
+
+A call that changes in place a module global or a captured object that the
+code it runs also reads (``LOG.append(x); return len(LOG)``,
+``M[k] = M.get(k, 0) + 1``, ``if x in SEEN: ...; SEEN.add(x)``) is the
+same wrong result: the key leaves out a global the body changes in place
+(`GlobalReads.read_global_data_names`), and a hit skips the change, so the
+first result was served for good. `inplace_changes_read` finds those, by
+exact bytecode shapes (`_use`): a container method that changes it
+(`MUTATING_METHODS`), an item or attribute stored or deleted, an augmented
+assignment to one (a call counter, ``RUNS["n"] += 1``, whose read feeds
+only the change). Every other load of the name is a read, a hand-off to a
+call included, since cash cannot see what the callee does with it. A name
+the code only changes and never reads (a list it logs to) stays cached: a
+hit returns what plain Python returns, and skips the change, as
+IMPURE-SIDE-EFFECTS says. A memo dict the function reads and fills is
+treated as read: cash cannot tell it from a set of the values already seen
+(``if x in SEEN: return False``), whose result does depend on it. The same
+waivers keep it cached. Globals holding a module or a class are left to
+their own checks (`class_writes`), and only the user's code is read.
 """
 
 from __future__ import annotations
@@ -30,10 +49,12 @@ from typing import Any
 
 from .._user_attrs import plain_getattr
 from ..analysis.bytecode import DEREF_WRITES, GLOBAL_WRITES
+from ..analysis.mutations import MUTATING_METHODS
 from ..effect_observer import code_waivers, line_waived
+from ..install_paths import is_user_code_file
 from .closure_fold import iter_code_scopes
 
-__all__ = ["unwaived_writes"]
+__all__ = ["SCOPE_WRITE_FIX", "inplace_changes_read", "inplace_message", "reads_name", "unwaived_writes"]
 
 #: ``code -> its unwaived writes`` (`_writes_of`): the bytecode and the
 #: comments on its lines are read once per code object.
@@ -101,4 +122,275 @@ def _waived(scope: types.CodeType, code: types.CodeType, kind: str, name: str, l
     for lineno in range(first, last + 1):
         if declared.match(linecache.getline(filename, lineno)) and line_waived(filename, lineno):
             return True
+    return False
+
+
+#: How to fix IMPURE-SCOPE-MUTATION for a call that runs uncached.
+SCOPE_WRITE_FIX = (
+    "pass the value in as an argument and return the new one; or, if a cache hit may skip "
+    "the change and return what the first call returned, put `# @cash:assume-safe` on the line "
+    "that makes it; @cash.cache(assume_safe=True) waives the whole function."
+)
+
+
+def inplace_message(func_name: str, what: str) -> str:
+    """The IMPURE-SCOPE-MUTATION message for a call of *func_name* that
+    changes *what* in place and reads it."""
+    return (
+        f"@cash.cache on {func_name}: it changes in place {what}, and also reads it. Plain Python "
+        f"sees the change on the next call, which the cache key does not hold and a cache hit would "
+        f"not make, so calls run uncached."
+    )
+
+
+#: Methods in `MUTATING_METHODS` whose result, or whether they raise,
+#: depends on what the object holds: a call of one reads it too.
+_READING_MUTATORS = frozenset({"pop", "popitem", "setdefault", "popleft", "remove"})
+#: Loads that may make up a subscript's key (``M[k]``, ``M[a, b]``).
+_KEY_LOADS = frozenset(
+    {"LOAD_FAST", "LOAD_FAST_CHECK", "LOAD_FAST_BORROW", "LOAD_CONST", "LOAD_SMALL_INT", "LOAD_DEREF", "LOAD_GLOBAL"}
+)
+_KEY_PAIR_LOADS = frozenset({"LOAD_FAST_LOAD_FAST", "LOAD_FAST_BORROW_LOAD_FAST_BORROW"})
+_SKIPPED_OPS = frozenset({"CACHE", "EXTENDED_ARG", "NOP"})
+#: What a global or captured variable may hold whose changes other checks
+#: judge: a module's attributes, a class's (`class_writes`), code.
+_JUDGED_ELSEWHERE = (types.ModuleType, type, types.FunctionType, types.BuiltinFunctionType, types.MethodType)
+
+#: ``code -> (its unwaived in-place changes as (kind, name, where), the
+#: (kind, name) it reads)`` (`_inplace_of`).
+_INPLACE_MEMO: dict[types.CodeType, tuple[tuple[tuple[str, str, str], ...], frozenset[tuple[str, str]]]] = {}
+
+
+def inplace_changes_read(functions: list[Any]) -> list[str]:
+    """``"global LOG (line 7 of f.py)"`` for each module global or captured
+    object one of *functions* (what a call runs) changes in place, unwaived,
+    when one of them also reads it; sorted. A global is told apart by the
+    module it lives in, a captured variable by its cell."""
+    found: list[tuple[Any, types.CodeType, tuple]] = []
+    written: set[tuple[str, str]] = set()
+    for fn in functions:
+        target = plain_getattr(fn, "__func__", fn)
+        code = plain_getattr(target, "__code__", None)
+        if type(code) is not types.CodeType:
+            continue
+        uses = _INPLACE_MEMO.get(code)
+        if uses is None:
+            uses = _inplace_of(code) if is_user_code_file(code.co_filename) else ((), frozenset())
+            if len(_INPLACE_MEMO) >= _MAX_MEMO:
+                _INPLACE_MEMO.clear()
+            _INPLACE_MEMO[code] = uses
+        if uses[0] or uses[1]:
+            found.append((target, code, uses))
+            written.update((kind, name) for kind, name, _where in uses[0])
+    if not written:
+        return []
+    changed: dict[tuple, str] = {}
+    read: set[tuple] = set()
+    for target, code, (writes, reads) in found:
+        g = plain_getattr(target, "__globals__", None)
+        cells = dict(zip(code.co_freevars, plain_getattr(target, "__closure__", None) or ()))
+        for kind, name, where in writes:
+            key = _target(kind, name, g, cells)
+            if key is not None:
+                changed.setdefault(key, where)
+        for kind, name in reads & written:
+            key = _target(kind, name, g, cells)
+            if key is not None:
+                read.add(key)
+    return sorted(where for key, where in changed.items() if key in read)
+
+
+def reads_name(fn: Any, kind: str, name: str) -> bool:
+    """Does *fn*'s code read the global (*kind* ``"global"``) or captured
+    variable (``"nonlocal"``) *name* other than to change it (`_use`)? False
+    for code that is not the user's."""
+    target = plain_getattr(fn, "__func__", fn)
+    code = plain_getattr(target, "__code__", None)
+    if type(code) is not types.CodeType:
+        return False
+    uses = _INPLACE_MEMO.get(code)
+    if uses is None:
+        uses = _inplace_of(code) if is_user_code_file(code.co_filename) else ((), frozenset())
+        if len(_INPLACE_MEMO) >= _MAX_MEMO:
+            _INPLACE_MEMO.clear()
+        _INPLACE_MEMO[code] = uses
+    return (kind, name) in uses[1]
+
+
+def _target(kind: str, name: str, g: Any, cells: dict) -> tuple | None:
+    """What *name* stands for in a function with globals *g* and closure
+    *cells*: ``("global", id(module dict), name)`` or ``("cell", id(cell))``;
+    None when it holds nothing, or a module, class or function, whose
+    changes other checks judge."""
+    if kind == "global":
+        if not isinstance(g, dict) or name not in g:
+            return None
+        value = g[name]
+        key: tuple = ("global", id(g), name)
+    else:
+        cell = cells.get(name)
+        if cell is None:
+            return None
+        try:
+            value = cell.cell_contents
+        except ValueError:
+            return None
+        key = ("cell", id(cell))
+    if issubclass(type(value), _JUDGED_ELSEWHERE):  # never `isinstance`: it may ask a metaclass
+        return None
+    return key
+
+
+def _inplace_of(code: types.CodeType) -> tuple[tuple[tuple[str, str, str], ...], frozenset[tuple[str, str]]]:
+    whole = code_waivers(code)
+    if whole is not None and whole[1]:
+        return (), frozenset()
+    shared = frozenset(code.co_freevars) - frozenset(code.co_cellvars)
+    writes: list[tuple[str, str, str]] = []
+    reads: set[tuple[str, str]] = set()
+    for scope in iter_code_scopes(code):
+        ins = [i for i in dis.get_instructions(scope) if i.opname not in _SKIPPED_OPS]
+        line = scope.co_firstlineno
+        for k, op in enumerate(ins):
+            if op.positions is not None and op.positions.lineno:
+                line = op.positions.lineno
+            if op.opname == "LOAD_GLOBAL":
+                kind = "global"
+            elif op.opname == "LOAD_DEREF" and op.argval in shared and op.argval in scope.co_freevars:
+                kind = "nonlocal"
+            else:
+                continue
+            name = op.argval
+            changes, reads_it = _use(ins, k)
+            if reads_it and not changes and _feeds_its_own_store(ins, k):
+                reads_it = False
+            if reads_it:
+                reads.add((kind, name))
+            if changes and not _waived(scope, code, kind, name, line):
+                what = "global" if kind == "global" else "captured variable"
+                writes.append((kind, name, f"{what} {name} (line {line} of {scope.co_filename})"))
+    return tuple(dict.fromkeys(writes)), frozenset(reads)
+
+
+def _method_load(ins: dis.Instruction) -> bool:
+    if ins.opname == "LOAD_METHOD":
+        return True
+    return ins.opname == "LOAD_ATTR" and bool((ins.arg or 0) & 1)
+
+
+def _use(ins: list[dis.Instruction], k: int) -> tuple[bool, bool]:
+    """``(changes it, reads it)`` for the value the load at *k* pushes.
+
+    Changes: ``G.append(x)`` (`MUTATING_METHODS`; ``G.pop()`` reads too),
+    ``G.a = v``, ``del G.a``, ``G[k] = v``, ``del G[k]`` with a key of plain
+    loads, and ``G[k] += v`` / ``G.a += v``, whose read only feeds the
+    change (a call counter ``RUNS["n"] += 1``). Anything
+    else -- ``len(G)``, ``G[k]``, ``x in G``, ``G.get(k)``, ``h(G)``, ``G``
+    stored as a value -- reads it."""
+    if k + 1 >= len(ins):
+        return False, True
+    nxt = ins[k + 1]
+    if nxt.opname in ("STORE_ATTR", "DELETE_ATTR"):
+        return True, False
+    if _method_load(nxt) and nxt.argval in MUTATING_METHODS:
+        return True, nxt.argval in _READING_MUTATORS and not _result_dropped(ins, k + 1)
+    if nxt.opname == "COPY" and nxt.arg == 1 and k + 2 < len(ins) and ins[k + 2].opname == "LOAD_ATTR":
+        return True, False  # G.a += v: what it reads goes only into the change
+    depth = 0
+    j = k + 1
+    while j < len(ins) and j <= k + 8:
+        o = ins[j]
+        if o.opname in _KEY_PAIR_LOADS:
+            depth += 2
+        elif o.opname in _KEY_LOADS and not (o.opname == "LOAD_GLOBAL" and (o.arg or 0) & 1):
+            depth += 1
+        elif o.opname == "BUILD_TUPLE" and 0 < (o.arg or 0) <= depth:
+            depth -= (o.arg or 0) - 1
+        else:
+            break
+        j += 1
+    if depth == 1 and j < len(ins):
+        if ins[j].opname in ("STORE_SUBSCR", "DELETE_SUBSCR"):
+            return True, False
+        if ins[j].opname == "COPY" and ins[j].arg == 2:
+            return True, False  # G[k] += v: what it reads goes only into the change
+    return False, True
+
+
+#: What may lie between a read of a name and the store into it that its
+#: value feeds, all in one expression (`_feeds_its_own_store`).
+_EXPRESSION_OPS = frozenset(
+    {
+        "LOAD_ATTR",
+        "LOAD_METHOD",
+        "LOAD_CONST",
+        "LOAD_SMALL_INT",
+        "LOAD_FAST",
+        "LOAD_FAST_CHECK",
+        "LOAD_FAST_BORROW",
+        "LOAD_FAST_LOAD_FAST",
+        "LOAD_FAST_BORROW_LOAD_FAST_BORROW",
+        "LOAD_DEREF",
+        "LOAD_GLOBAL",
+        "PUSH_NULL",
+        "CALL",
+        "CALL_KW",
+        "KW_NAMES",
+        "PRECALL",
+        "BINARY_OP",
+        "BINARY_SUBSCR",
+        "UNARY_NEGATIVE",
+        "UNARY_INVERT",
+        "BUILD_TUPLE",
+        "BUILD_LIST",
+        "COPY",
+        "SWAP",
+    }
+)
+
+
+def _feeds_its_own_store(ins: list[dis.Instruction], k: int) -> bool:
+    """Does the value the load at *k* reads go only into a store into the
+    same name, within one expression: ``M[x] = M.get(x, 0) + 1``, a count
+    whose read feeds only the change, as ``M[x] += 1`` does? Nothing
+    between the read and the store may keep it (a local, a return, a
+    branch): every instruction up to the store is a load, a call or an
+    operator."""
+    op = ins[k]
+    for j in range(k + 1, min(len(ins), k + 40)):
+        o = ins[j]
+        if o.opname == op.opname and o.argval == op.argval:
+            changes, reads_it = _use(ins, j)
+            if not changes or reads_it or _method_load(ins[j + 1]):
+                return False
+            # the store that consumes it must come before anything else
+            for m in range(j + 1, min(len(ins), j + 12)):
+                if ins[m].opname in ("STORE_SUBSCR", "DELETE_SUBSCR", "STORE_ATTR", "DELETE_ATTR"):
+                    return True
+                if ins[m].opname not in _EXPRESSION_OPS:
+                    return False
+            return False
+        if o.opname not in _EXPRESSION_OPS:
+            return False
+    return False
+
+
+def _result_dropped(ins: list[dis.Instruction], m: int) -> bool:
+    """Is the result of the method loaded at *m* (``G.setdefault(k, v)``)
+    thrown away at once, its call a statement of its own?"""
+    depth = 0
+    for j in range(m + 1, min(len(ins), m + 40)):
+        o = ins[j]
+        try:
+            depth += (
+                dis.stack_effect(o.opcode, o.arg, jump=False)
+                if o.opcode >= dis.HAVE_ARGUMENT
+                else dis.stack_effect(o.opcode)
+            )
+        except ValueError:
+            return False
+        if o.opname.startswith("CALL") and depth < 0:
+            return depth == -1 and j + 1 < len(ins) and ins[j + 1].opname == "POP_TOP"
+        if depth < 0:
+            return False
     return False

@@ -250,7 +250,7 @@ def _counting(c, name="takes"):
     calls = []
 
     def takes(x):
-        calls.append(1)
+        calls.append(1)  # @cash:assume-safe
         return len(calls)
 
     takes.__name__ = name
@@ -532,7 +532,7 @@ async def test_the_async_wrapper_folds_code_arguments_too(c):
 
     @c.cache
     async def atakes(x):
-        calls.append(1)
+        calls.append(1)  # @cash:assume-safe
         return len(calls)
 
     nb = _nb_module()

@@ -24,7 +24,7 @@ def _make(tmp_path):
     @c.cache(file_depends_on=str(path))
     def load():
         # The body never opens the file: that is what file_depends_on is for.
-        runs.append(1)
+        runs.append(1)  # @cash:assume-safe
         return len(runs)
 
     return path, load, runs
@@ -64,7 +64,7 @@ def test_re_pointing_the_declaration_recomputes(tmp_path):
     runs = []
 
     def body():
-        runs.append(1)
+        runs.append(1)  # @cash:assume-safe
         return len(runs)
 
     c.cache(file_depends_on=str(tmp_path / "a.txt"))(body)()

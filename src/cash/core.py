@@ -480,6 +480,7 @@ class Cash:
             self._state_hasher,
             self._misses,
             self._notices,
+            self._mutations,
         )
 
     def _init_call_path(self) -> None:

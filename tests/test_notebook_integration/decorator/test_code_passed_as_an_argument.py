@@ -196,7 +196,7 @@ def test_an_opaque_notebook_class_does_not_invalidate(nb_runner):
             _DEFS,
             marked_v1,
             plain_v1,
-            "@cash.cache\ndef takes(schema):\n    RAN.append(1)\n    return len(RAN)\n",
+            "@cash.cache\ndef takes(schema):\n    RAN.append(1)  # @cash:assume-safe\n    return len(RAN)\n",
             "M = takes(Marker)\n",
             "P = takes(Plain)\n",
         ],

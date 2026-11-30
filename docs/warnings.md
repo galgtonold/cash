@@ -1156,7 +1156,7 @@ same ways (above). See
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashImpurityWarning</span>
 
-<!-- claim: cash/decorator/purity_checks.py:PurityChecks.learn_mutating_captures @2eb02af0 -->
+<!-- claim: cash/decorator/purity_checks.py:PurityChecks.learn_mutating_captures @55d8f744 -->
 **What happened.** The function reads a module global or captured variable,
 and calling the function changed it. Binding one of its attributes or entries
 to a new object counts too, even when the new value is equal
@@ -1177,7 +1177,7 @@ waiver where the write is made (`# @cash:assume-safe` on its line, `with
 cash.assume_safe():` around it, `assume_safe=True`) stores it again, and a
 hit then skips the write.
 
-<!-- claim: cash/decorator/runtime.py:KeyBuilder._rebinds_its_scope @3f56b2a2, cash/decorator/scope_writes.py:unwaived_writes @5f89a77b -->
+<!-- claim: cash/decorator/runtime.py:KeyBuilder._rebinds_its_scope @933ccc86, cash/decorator/scope_writes.py:unwaived_writes @5f89a77b -->
 A function that rebinds a module global or a variable it closes over
 (`global N; N = N + 1`, `nonlocal n; n += 1`), in its own body, in a helper
 it calls or in a cached function it runs, is reported here too, and every
@@ -1189,6 +1189,34 @@ where the write is made (`# @cash:assume-safe` on its line, on its
 caches it again, and a hit then skips the write and returns what the first
 call returned.
 
+<!-- claim: cash/decorator/scope_writes.py:inplace_changes_read @d3983750, cash/decorator/scope_writes.py:_use @efcb4d22 -->
+A function that changes in place a module global or an object it closes
+over, and also reads it (`LOG.append(x); return len(LOG)`, `M[k] =
+M.get(k, 0) + 1`, `if x in SEEN: return False` then `SEEN.add(x)`), in its
+own body, in a helper or in a cached function it runs, is reported here
+too, and every call runs uncached: before, the key left the name out, a hit
+skipped the change, and the first result was served for good. A change is
+a container method that changes it (`append`, `add`, `update`, `pop`,
+...), an item or attribute stored or deleted, or `+=` on one; any other use
+of the name reads it, handing it to a call included. A list, dict, set,
+deque, bytearray or NumPy array the function reads and hands to code that
+changes it (`add(LOG, x); return len(LOG)`) is caught when a call is seen
+changing it: that call is not stored, and every later call runs uncached.
+While another thread runs, which may have made the change, the call is not
+stored and the variable stays in the key instead.
+Some uses are not such state and keep caching: a global the body only
+reads, a copy it changes, a list it only appends to and never reads (a hit
+skips the append, as [IMPURE-SIDE-EFFECTS](#impure-side-effects) says), a
+call counter `RUNS["n"] += 1` or `C[k] = C.get(k, 0) + 1` (the read only
+feeds the change), `D.setdefault(k, v)` as a statement of its own, a logger
+or `warnings.warn`. A memo dict the function reads and fills runs uncached
+too, and so does a get-or-create registry in a helper it calls (`if k not
+in REG: REG[k] = make(k)`): cash cannot tell either from a set of values
+already seen, whose result depends on what earlier calls left. Waive it
+where the write is made
+(`# @cash:assume-safe` on its line or on the `def` line, or
+`assume_safe=True`) and it is cached, with the change skipped on a hit.
+
 **Why it matters.** A hit skips the change, so a counter stops counting. cash
 also stops folding that variable into the key, so a change you make to it
 elsewhere no longer invalidates the entry. While other threads are running,
@@ -1199,8 +1227,9 @@ result is not stored either
 **What to do.** Pass the value in as an argument and return the new value. If
 updating shared state is the function's job, cache only the expensive part.
 
-**When it is safe to ignore.** When the variable is the function's own memo,
-or a log you are happy for a hit to skip.
+**When it is safe to ignore.** When the variable is the function's own memo
+whose entries are what the function would compute anyway, or a log you are
+happy for a hit to skip: waive the line, and calls are cached again.
 
 **Silencing it.** Per line: `# @cash:assume-safe` on the line the message
 names. Per block: `with cash.assume_safe():` around that line.

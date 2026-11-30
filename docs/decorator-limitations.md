@@ -562,6 +562,23 @@ paths from the project root or pass absolute paths.
   waive it where it is made: `# @cash:assume-safe` on its line or on the
   `def` line, or a `with cash.assume_safe():` block around it
   ([which settings, and the waivers' reach](how-it-works/decorator-path.md#side-effects)).
+<!-- claim: cash/decorator/scope_writes.py:inplace_changes_read @d3983750 -->
+- A function that rebinds a module global or a variable it closes over
+  (`global N; N += 1`), or changes one in place and also reads it
+  (`LOG.append(x); return len(LOG)`, a set of values already seen, a memo
+  dict, a get-or-create registry in a helper), runs every call uncached
+  ([`IMPURE-SCOPE-MUTATION`](warnings.md#impure-scope-mutation)): a hit
+  would skip the change and return what the first call returned. A global
+  it only changes and never reads (a list it logs to) and a call counter
+  (`RUNS["n"] += 1`, `C[k] = C.get(k, 0) + 1`) are still cached; a hit
+  skips the change
+  ([`IMPURE-SIDE-EFFECTS`](warnings.md#impure-side-effects)). cash sees the
+  change in the code (a container method such as `append` or `add`, an
+  item or attribute stored), or, for a list, dict, set or array handed to
+  code that changes it, when a call changes it. A change made through
+  another name (`alias = LOG; alias.append(x)`) is seen only that second
+  way. Pass the state in as an argument and return the new one, or waive
+  the line (`# @cash:assume-safe`) when a hit may skip it.
 
 ## Generators and async functions
 

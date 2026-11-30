@@ -80,6 +80,7 @@ from .cash_key import cash_key_method_of_type
 from .closure_fold import bound_values, capture_digest, iter_code_scopes, unsafe_uses_of
 from .function_identity import func_key
 from .key_values import is_immutable_capture, plain_data_kind
+from .scope_writes import SCOPE_WRITE_FIX, inplace_message, reads_name
 from .user_code import own_package
 
 if TYPE_CHECKING:
@@ -960,6 +961,26 @@ def helper_mutates_global(fn: Any, name: str) -> bool:
     return name in unsafe_uses_of(tree, frozenset({name}), bare_args=False, mutating_methods_only=True)
 
 
+def _reads_it(func: Callable, reader: Any, name: str, scope: str, owner: Any) -> bool:
+    """Does the code that read the watched *name* (*reader*, a helper, or
+    else *func*) use it other than to change it (`scope_writes.reads_name`):
+    ``len(LOG)``, ``h(LOG)``? A dict only ever filled (``D.setdefault(k,
+    v)`` as a statement) changes no result a hit returns."""
+    if scope == "helper":
+        return reads_name(owner[0], "nonlocal", owner[1])
+    return reads_name(reader if reader is not None else func, "global" if scope == "global" else "nonlocal", name)
+
+
+def _plain_container(value: Any) -> bool:
+    """Is *value* a list, dict, set, deque, bytearray or NumPy array: data
+    a call changes in place by writing it, not an object that may fill a
+    cache of its own?"""
+    if issubclass(type(value), (list, dict, set, bytearray, collections.deque)):
+        return True
+    t = type(value)
+    return t.__name__ == "ndarray" and t.__module__ == "numpy"
+
+
 class LearnedMutations:
     """Names a call was OBSERVED to mutate, per ``(code object, scope)``.
 
@@ -970,6 +991,20 @@ class LearnedMutations:
 
     def __init__(self) -> None:
         self._by_code: dict[tuple[Any, str], set[str]] = {}
+        #: ``code -> what a call of it was seen to change in place`` among
+        #: the containers it reads (`PurityChecks.learn_mutating_captures`):
+        #: its calls run uncached from then on (`KeyBuilder._rebinds_its_scope`).
+        self._moves_read: dict[Any, str] = {}
+
+    def moves_read(self, code: Any) -> str | None:
+        """What a call of *code* was seen to change in place that it reads,
+        or None."""
+        return self._moves_read.get(code) if self._moves_read else None
+
+    def learn_moves_read(self, code: Any, what: str) -> None:
+        """Record that a call of *code* changed *what*, a container it
+        reads, in place."""
+        self._moves_read.setdefault(code, what)
 
     def of(self, code: Any, scope: str) -> frozenset[str] | set[str]:
         """The names learned for *code* in *scope* ("closure" or "global")."""
@@ -1358,6 +1393,7 @@ class PurityChecks:
         func_name: str,
         watched: dict[str, tuple[str, str]],
         rebound: Collection[str] = (),
+        alone: bool = True,
     ) -> bool:
         """Demote any provisional global this call was OBSERVED to mutate.
 
@@ -1383,6 +1419,20 @@ class PurityChecks:
         * A rebinding to an EQUAL new object is a change too: plain Python
           leaves ``HELD.last = [n]`` a new list, a hit leaves the old one.
           *rebound* names the globals `rebound_globals` saw that happen to.
+        * A list, dict, set, deque, bytearray or NumPy array the function
+          reads (it was folded) that changed in place while the call ran:
+          ``add(LOG, x); return len(LOG)``. Plain Python reads the change on
+          the next call, which a hit would not make, so from now on its
+          calls run uncached (`LearnedMutations.learn_moves_read`,
+          `KeyBuilder._rebinds_its_scope`) and this result is not stored
+          (`moves_what_it_reads`). Not *alone* (another thread runs, or
+          the function is a coroutine), another thread may have made the
+          change: the name is not demoted but stays keyed, and the result
+          is not stored (STORE-STATE-CHANGED), so a call that moves it
+          itself misses every time while a change made elsewhere is keyed
+          on the next call. Demoting it served a stale result from the
+          call after. Other objects keep the demotion: a library object
+          may fill a cache of its own when first used.
 
         Only runs on a miss -- the body has to execute for there to be anything
         to observe -- so the cost is one hash on the path that just paid for a
@@ -1470,10 +1520,22 @@ class PurityChecks:
                 self._mutations.learn(code, "global", name)
                 logger.debug("[CORE] %s: stopped keying what %s carries; calling it changes it", func_name, name)
                 continue
+            # A list, dict, set or array the code reads, changed in place:
+            # its calls run uncached (alone), or it stays keyed (beside
+            # another thread, which may have changed it); never demoted.
+            read_container = (
+                scope in ("global", "closure", "helper")
+                and self._registry.purity_mode(func_name) != "silent"
+                and _reads_it(func, reader, name, scope, owner)
+                and _plain_container(self._watched_value(name, scope, owner, value, cells))
+            )
+            if read_container and not alone:
+                continue
             if scope == "helper":
                 helper, name = owner
-                self._mutations.learn(helper.__code__, "closure", name)
-            else:
+                if not read_container:
+                    self._mutations.learn(helper.__code__, "closure", name)
+            elif not read_container:
                 self._mutations.learn(code, scope, name)
             if scope == "helper":
                 where = f"variable '{name}' its helper {getattr(helper, '__qualname__', helper)} captures"
@@ -1485,6 +1547,18 @@ class PurityChecks:
                     module = resolve_main_module(reader)
                 where = f"module global '{module}.{name}'" if module else f"module global '{name}'"
             site = describe_scope_use(reader, name, func)
+            if read_container:
+                what = f"the {where}{site}"
+                self._mutations.learn_moves_read(code, what)
+                self._notices.warn_once(
+                    CashImpurityWarning,
+                    func_name,
+                    "scope_inplace",
+                    inplace_message(func_name, what),
+                    code="IMPURE-SCOPE-MUTATION",
+                    fix=SCOPE_WRITE_FIX,
+                )
+                continue
             self._notices.warn_once(
                 CashImpurityWarning,
                 func_name,
@@ -1500,6 +1574,27 @@ class PurityChecks:
                 "`with cash.assume_safe():` around it.",
             )
         return moved
+
+    @staticmethod
+    def _watched_value(name: str, scope: str, owner: Any, value: Any, cells: dict) -> Any:
+        """The value a watched *name* of *scope* holds now; None when its
+        cell is empty."""
+        try:
+            if scope == "closure":
+                cell = cells.get(name)
+                return cell.cell_contents if cell is not None else None
+            if scope == "helper":
+                helper, cell_name = owner
+                helper_cells = dict(zip(helper.__code__.co_freevars, helper.__closure__ or ()))
+                return helper_cells[cell_name].cell_contents if cell_name in helper_cells else None
+        except ValueError:  # an empty cell
+            return None
+        return value
+
+    def moves_what_it_reads(self, func: Callable) -> str | None:
+        """What a call of *func* was seen to change in place that it reads
+        (`learn_mutating_captures`), or None."""
+        return self._mutations.moves_read(plain_getattr(func, "__code__", None))
 
     def refuses_identity_coupled(self, func_name: str, result: Any) -> bool:
         """True when *result* must never be stored, because storing it would
