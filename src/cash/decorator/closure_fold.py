@@ -1144,10 +1144,10 @@ class HelperIdentity:
         build = KEY_BUILD_DIGESTS.get()
         if build is None:
             return self._function_state_now(fn, seen)
-        item = ("callable state", id(fn))
+        item = _state_item(fn)
         pending = CAPTURE_WATCH.get()
         entry = build.get(item)
-        if entry is not None and entry[0] is fn and entry[2] is pending:
+        if entry is not None and _same_callable(entry[0], fn) and entry[2] is pending:
             return entry[1]
         cycles = self._cycles
         state = self._function_state_now(fn, seen)
@@ -1736,3 +1736,31 @@ class ClosureFold:
             )
             self_hash = f"selfid:{id(owner)}"
         return hashlib.sha256(f"{state_hash}:boundself:{self_hash}".encode("utf-8")).hexdigest()
+
+
+def _state_item(fn: Any) -> tuple:
+    """Where `ClosureFold._function_state` keeps *fn*'s state in a key
+    build's digests: by the object, or, for a bound method, by the function
+    and the object it is bound to. ``Class.method`` makes a new bound
+    method at every access, so one keyed by its own id was hashed again by
+    each holder that read it, and a state segment the memo kept named
+    another object than the same segment built again
+    (``CASH_STATE_MEMO_VERIFY``): what a bound method folds is its
+    ``__func__`` and ``__self__``, and nothing else."""
+    if type(fn) is types.MethodType:
+        return ("callable state", id(fn.__func__), id(fn.__self__))
+    return ("callable state", id(fn))
+
+
+def _same_callable(kept: Any, fn: Any) -> bool:
+    """Is *kept*, the callable a build's digest was worked out for, *fn*
+    or a bound method of the same function to the same object? *kept* is
+    held by the digest, so the ids in `_state_item` are still its parts'."""
+    if kept is fn:
+        return True
+    return (
+        type(fn) is types.MethodType
+        and type(kept) is types.MethodType
+        and kept.__func__ is fn.__func__
+        and kept.__self__ is fn.__self__
+    )
