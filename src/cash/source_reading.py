@@ -15,6 +15,7 @@ entry for a file is checked against that version too (`refresh_linecache`).
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.machinery
 import inspect
 import io
@@ -36,6 +37,7 @@ from .tracking.tracker_context import untracked
 __all__ = [
     "SETTLED_SECONDS",
     "block_defines",
+    "code_file_digest",
     "code_has_no_module",
     "code_is_where_it_says",
     "defining_file",
@@ -171,6 +173,37 @@ def read_code_file(path: str) -> bytes:
     source_reads.note_file(path)
     with untracked(), io.FileIO(path, "rb") as fh:
         return fh.readall()
+
+
+#: path -> (file_version, `code_file_digest`) for a file digested once it
+#: had settled.
+_FILE_DIGESTS: LruMemo[str, tuple[tuple[int, int, int, int], str]] = LruMemo(MODULE_ANALYSES)
+
+
+def code_file_digest(path: str) -> str:
+    """The digest of the bytes of the code file at *path* (blake2b, 20
+    bytes, hex), read as `read_code_file` reads it: once per file version
+    (`file_version`) once the file has settled (`stat_has_settled`, asked
+    of the stat taken before the read), as the module texts of
+    `loaded_code` are kept. Still a digest of what the file holds: a save
+    moves the version, and a file read while it may still be written is
+    read again next time. Only where the change time moves with every
+    write; on Windows the file is read every time. Raises `OSError`.
+
+    The stored analysis of each cached function checks every file it read
+    against its digest when it is loaded, and the functions of one
+    process share most of those files: each load read them all again."""
+    with untracked():
+        st = os.stat(path)
+    version = file_version(st)
+    held = _FILE_DIGESTS.get(path)
+    if held is not None and held[0] == version:
+        source_reads.note_file(path)
+        return held[1]
+    digest = hashlib.blake2b(read_code_file(path), digest_size=20).hexdigest()
+    if _HAS_CHANGE_TIME and stat_has_settled(st):
+        _FILE_DIGESTS[path] = (version, digest)
+    return digest
 
 
 def read_code_text(path: str) -> str:
