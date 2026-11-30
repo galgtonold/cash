@@ -28,6 +28,7 @@ from .._user_attrs import attribute_or, hooked_class, plain_getattr, plain_hasat
 from ..install_paths import in_own_package, top_package
 from ..jit_functions import jit_python_function
 from ..loaded_modules import loaded_module
+from ..source_reading import code_has_no_module
 from ..tracking.function_tracker import is_local_module
 
 
@@ -49,6 +50,8 @@ def _defining_module(obj: Any) -> Any:
     if hooked_class(obj):
         # ``inspect.getmodule`` asks a class for its ``__module__``.
         return sys.modules.get(module_of_class(obj) or "")
+    if type(obj) is types.CodeType and code_has_no_module(obj):
+        return None  # what ``getmodule`` answers, without its walk over every module
     return inspect.getmodule(obj)
 
 

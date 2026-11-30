@@ -15,12 +15,14 @@ entry for a file is checked against that version too (`refresh_linecache`).
 from __future__ import annotations
 
 import ast
+import importlib.machinery
 import inspect
 import io
 import linecache
 import os
 import re
 import sys
+import threading
 import time
 import types
 
@@ -34,10 +36,12 @@ from .tracking.tracker_context import untracked
 __all__ = [
     "SETTLED_SECONDS",
     "block_defines",
+    "code_has_no_module",
     "code_is_where_it_says",
     "defining_file",
     "file_version",
     "getsource",
+    "getsourcefile",
     "getsourcelines",
     "own_source",
     "read_code_file",
@@ -494,6 +498,11 @@ def _getsourcelines(obj: object) -> tuple[list[str], int]:
             return found
         if _compiled_from_no_file(obj):
             raise OSError("could not get source code")
+        name = obj.co_filename
+        if not (name.startswith("<") and name.endswith(">")) and getsourcefile(obj) is None:
+            # What ``inspect.findsource`` raises when no source file is
+            # found, found without its walk over every module.
+            raise OSError("source code not available")
     elif type(obj) is types.FunctionType and _compiled_from_no_file(obj.__code__):
         # A dataclass's generated method, read on every watch of its class
         # (`class_memo`): the same answer, without ``inspect`` looking.
@@ -562,6 +571,155 @@ def _compiled_from_no_file(code: types.CodeType) -> bool:
         return False
     with untracked():
         return not os.path.exists(filename)
+
+
+def getsourcefile(obj: object) -> str | None:
+    """``inspect.getsourcefile`` (*obj*), without ``inspect.getmodule``'s
+    walk over every loaded module where that walk is proved to find none.
+
+    A code object names no module, so for one whose file does not exist
+    (a Cython function's ``.pyx``, named relative to where it was built)
+    ``getsourcefile`` asks ``getmodule``, which resolves the file of every
+    module loaded since it last looked (a ``realpath`` each): 48-72 ms on
+    the first hit of each process that reached hdbscan's metrics. Its
+    answer is None there unless a loaded module's file is that name
+    (`_no_module_has_file`), and then ``getsourcefile`` answers None too.
+    Anything else, and any doubt, asks ``inspect``."""
+    if type(obj) is types.CodeType and os.name != "nt":
+        filename = _name_getmodule_is_asked(obj)
+        if filename is not None and _no_module_has_file(filename):
+            return None
+    return inspect.getsourcefile(obj)  # type: ignore[arg-type]
+
+
+def code_has_no_module(code: types.CodeType) -> bool:
+    """Is ``inspect.getmodule`` (*code*) proved to be None, without its walk
+    over every loaded module (`_no_module_has_file`)?"""
+    if os.name == "nt":
+        return False
+    filename = _name_getmodule_is_asked(code)
+    return filename == code.co_filename and _no_module_has_file(filename)
+
+
+#: What ``inspect.getsourcefile`` maps to a source name, and what it
+#: answers None for before it looks for a module.
+_BYTECODE_SUFFIXES = tuple(
+    importlib.machinery.DEBUG_BYTECODE_SUFFIXES + importlib.machinery.OPTIMIZED_BYTECODE_SUFFIXES
+)
+_NO_SOURCE_SUFFIXES = (*importlib.machinery.EXTENSION_SUFFIXES, ".fwork")
+
+
+def _name_getmodule_is_asked(code: types.CodeType) -> str | None:
+    """The name ``inspect.getsourcefile`` (*code*) asks ``getmodule``
+    about, the same steps before it: None when it answers without one."""
+    filename = code.co_filename
+    if filename.endswith(_BYTECODE_SUFFIXES):
+        filename = os.path.splitext(filename)[0] + importlib.machinery.SOURCE_SUFFIXES[0]
+    elif filename.endswith(_NO_SOURCE_SUFFIXES):
+        return None
+    if filename in linecache.cache or os.path.exists(filename):
+        return None
+    return filename
+
+
+def _no_module_has_file(filename: str) -> bool:
+    """Would ``inspect.getmodule`` (code, *filename*) find no module? True
+    only when that is proved, without a ``realpath`` of every module.
+
+    ``getmodule`` answers a module whose absolute file, or that file's
+    ``realpath``, is *filename*'s absolute name (or one its memo maps that
+    name to: then it is asked). The last part of that file's name is its
+    ``__file__``'s, its suffix aside (``getsourcefile`` swaps a bytecode
+    suffix for ``.py``), unless the file is a symbolic link, which
+    ``realpath`` follows, or a name that ``abspath`` folds (``..``). So
+    only the modules indexed under *filename*'s stem, and those links
+    (`_module_files`), are resolved as ``getmodule`` resolves them."""
+    known = inspect.modulesbyfile
+    file = os.path.normcase(os.path.abspath(filename))
+    if filename in known or file in known:
+        return False
+    with _MODULE_FILES_LOCK:
+        index = _module_files()
+        if index is None:
+            return False
+        stem = os.path.basename(file).split(".", 1)[0]
+        names = [*index.by_stem.get(stem, ()), *index.followed]
+    for name in names:
+        module = sys.modules.get(name)
+        if module is None:
+            continue
+        try:
+            found = inspect.getabsfile(module)
+        except Exception:  # noqa: BLE001 - fails closed: inspect is asked, and raises the same
+            return False
+        if found == file or os.path.realpath(found) == file:
+            return False
+    return True
+
+
+class _ModuleFiles:
+    """Each loaded module's file as `_no_module_has_file` last saw it, by
+    the stem of its name, kept up as ``inspect`` keeps its own: a module
+    is looked at again only when its ``__file__`` changed."""
+
+    __slots__ = ("by_stem", "files", "followed", "stems")
+
+    def __init__(self) -> None:
+        self.files: dict[str, object] = {}
+        self.stems: dict[str, str | None] = {}
+        self.by_stem: dict[str, set[str]] = {}
+        #: Modules whose file is a symbolic link or a name ``abspath``
+        #: folds: resolved whatever name is asked about.
+        self.followed: set[str] = set()
+
+
+_MODULE_FILES = _ModuleFiles()
+_MODULE_FILES_LOCK = threading.Lock()
+_NOT_SEEN = object()
+
+
+def _module_files() -> _ModuleFiles | None:
+    """`_MODULE_FILES`, brought up to ``sys.modules`` now; None where a
+    module's file is one ``getmodule`` would raise for (a ``__file__`` that
+    is not a string, or one that became None) or ``inspect`` keeps no memo
+    to skip one by. Lock held."""
+    mapped = getattr(inspect, "_filesbymodname", None)
+    if type(mapped) is not dict:
+        return None
+    index = _MODULE_FILES
+    for name, module in list(sys.modules.items()):
+        if not isinstance(module, types.ModuleType) or not hasattr(module, "__file__"):
+            continue
+        path = module.__file__
+        seen = index.files.get(name, _NOT_SEEN)
+        if seen is path or (type(path) is str and seen == path):
+            continue
+        if path is None and mapped.get(name) is None:
+            # A namespace package: ``getmodule`` skips it too.
+            _forget_module_file(index, name)
+            index.files[name] = None
+            continue
+        if type(path) is not str:
+            return None
+        _forget_module_file(index, name)
+        index.files[name] = path
+        base = os.path.basename(path)
+        source = os.path.splitext(path)[0] + ".py" if path.endswith(_BYTECODE_SUFFIXES) else path
+        if base in ("", ".", "..") or os.path.islink(path) or (source != path and os.path.islink(source)):
+            index.followed.add(name)
+            index.stems[name] = None
+            continue
+        stem = os.path.normcase(base).split(".", 1)[0]
+        index.stems[name] = stem
+        index.by_stem.setdefault(stem, set()).add(name)
+    return index
+
+
+def _forget_module_file(index: _ModuleFiles, name: str) -> None:
+    stem = index.stems.pop(name, None)
+    if stem is not None:
+        index.by_stem.get(stem, set()).discard(name)
+    index.followed.discard(name)
 
 
 #: The line ``inspect.findsource`` walks a code object's first line back to
@@ -648,7 +806,7 @@ def settled_source_version(obj: object) -> tuple[str, int, int, int, int] | None
         path = _plain_source_file(obj)
         if path is None:
             try:
-                path = inspect.getsourcefile(obj)  # type: ignore[arg-type]
+                path = getsourcefile(obj)
             except TypeError:
                 return None
             if path is None:
