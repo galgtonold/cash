@@ -1914,7 +1914,8 @@ class CallRunner:
                 # key is and as the next call checks it.
                 parts_token = CALL_VALUE_PARTS.set(call.value_parts)
                 try:
-                    call.full_state = (self._full_closure_state(func_name),)
+                    with state_memo.set_aside():
+                        call.full_state = (self._full_closure_state(func_name),)
                 finally:
                     CALL_VALUE_PARTS.reset(parts_token)
             if call.needs_trace and call.narrowed and copies is None:
