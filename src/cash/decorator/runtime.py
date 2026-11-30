@@ -67,6 +67,7 @@ from . import (
     code_trace,
     hit_memo,
     library_reads,
+    scope_writes,
     state_memo,
     walk_scope,
     warning_state,
@@ -483,6 +484,50 @@ class KeyBuilder:
             )
         return handed
 
+    def _rebinds_its_scope(self, spec: CachedFunction) -> MissReason | None:
+        """Why a call of a function that rebinds a module global or a
+        variable it closes over runs uncached (`scope_writes`), warned about
+        once; None when the code it runs rebinds none, or every such write
+        is waived.
+
+        ``global N; N = N + 1``: plain Python reads what the last call left
+        and returns another result each time. The key leaves a written name
+        out, and a hit would skip the write, so the first result was served
+        for good and the counter stopped. ``assume_safe=True`` says the
+        function's writes may be skipped and keeps it cached;
+        ``strict=True`` raises `CashImpureFunctionError`.
+        """
+        func_name = spec.name
+        mode = self._registry.purity_mode(func_name)
+        if mode == "silent":
+            return None
+        try:
+            found = scope_writes.unwaived_writes(self._registry.code_functions(spec.func, func_name))
+        except Exception:  # fails closed: cannot tell what it rebinds: run uncached
+            logger.debug("scope-write check failed for %s", func_name, exc_info=True)
+            found = ["what it rebinds (its code could not be read)"]
+        if not found:
+            return None
+        what = ", ".join(found[:3]) + (f" and {len(found) - 3} more" if len(found) > 3 else "")
+        if mode == "strict":
+            raise CashImpureFunctionError(
+                f"@cash.cache(strict=True) on {func_name}: it rebinds {what}, so a cache hit would "
+                f"return what the first call returned and skip the change."
+            )
+        self._notices.warn_once(
+            CashImpurityWarning,
+            func_name,
+            "scope_write",
+            f"@cash.cache on {func_name}: it rebinds {what}. Plain Python reads the new value on the "
+            f"next call, which the cache key does not hold and a cache hit would not set, so calls run "
+            f"uncached.",
+            code="IMPURE-SCOPE-MUTATION",
+            fix="pass the value in as an argument and return the new one; or, if a cache hit may skip "
+            "the change and return what the first call returned, put `# @cash:assume-safe` on the line "
+            "that makes it; @cash.cache(assume_safe=True) waives the whole function.",
+        )
+        return MissReason(MissKind.SCOPE_WRITE, f"it rebinds {what}, so the call ran uncached")
+
     def split_for_key(self, spec: CachedFunction, args: tuple, kwargs: dict) -> _KeyCopies | None:
         """`split_for_key` with this cache's registered hashers."""
         hashers = self._args
@@ -522,6 +567,9 @@ class KeyBuilder:
         traced = needs_trace or (code_trace.on() and not coroutine)
         if self._hands_a_state_changing_callable(spec, args, kwargs):
             return Unkeyable(_HANDED), {}, {}
+        scope_write = self._rebinds_its_scope(spec)
+        if scope_write is not None:
+            return Unkeyable(scope_write), {}, {}
         ledger: dict = {}
         ledger_token = STATE_LEDGER.set(ledger)
         watch: dict = {}

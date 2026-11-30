@@ -161,7 +161,7 @@ class TestCashCacheDecorator:
         @c.cache
         def add(a, b):
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return a + b
 
         result1 = add(1, 2)
@@ -178,7 +178,7 @@ class TestCashCacheDecorator:
         @c.cache
         def add(a, b):
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return a + b
 
         result1 = add(1, 2)
@@ -195,7 +195,7 @@ class TestCashCacheDecorator:
         @c.cache
         def greet(name, greeting="Hello"):
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return f"{greeting}, {name}!"
 
         result1 = greet("Alice", greeting="Hi")
@@ -212,7 +212,7 @@ class TestCashCacheDecorator:
         @c.cache(ttl=1)
         def compute(x):
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return x * 2
 
         result1 = compute(5)
@@ -249,7 +249,7 @@ class TestCashCacheDecorator:
         @c.cache
         def process(data):
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return sum(data.values())
 
         result1 = process({"a": 1, "b": 2})
@@ -285,7 +285,7 @@ class TestCashCacheDecorator:
         @c.cache(depends_on=[ds])
         def read_data():
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return data_file.read_text(encoding="utf-8")
 
         result1 = read_data()
@@ -310,7 +310,7 @@ class TestCashCacheDecorator:
         @c.cache(dynamic_depends_on=get_source)
         def read(filename):
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return (tmp_path / filename).read_text(encoding="utf-8")
 
         result = read("data.txt")
@@ -329,7 +329,7 @@ class TestCashCacheKeyGeneration:
         @c.cache
         def process(x):
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return str(x)
 
         # Lambda can't be pickled with standard pickle
@@ -387,7 +387,7 @@ class TestCashWithLocking:
         @c.cache
         def compute(x):
             nonlocal call_count
-            call_count += 1
+            call_count += 1  # @cash:assume-safe
             return x * 3
 
         result1 = compute(5)
@@ -460,14 +460,14 @@ main_runs = 0
 @app.cache
 def dep2(x):
     global dep_runs
-    dep_runs += 1
+    dep_runs += 1  # @cash:assume-safe
     return x * 2
 
 
 @app.cache
 def main_func2(x):
     global main_runs
-    main_runs += 1
+    main_runs += 1  # @cash:assume-safe
     return dep2(x) + 1
 
 

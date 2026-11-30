@@ -1083,6 +1083,7 @@ would skip or get wrong:
 | The body... | cash |
 |---|---|
 | Writes, posts, prints to stdout, or changes state outside the function | Warns ([`IMPURE-SIDE-EFFECTS`](warnings.md#impure-side-effects)) and caches |
+| Rebinds a module global or a variable it closes over (`global N; N = N + 1`, `nonlocal n; n += 1`), itself or in a function it calls | Warns ([`IMPURE-SCOPE-MUTATION`](warnings.md#impure-scope-mutation)) and runs every call uncached: plain Python reads the new value on the next call. A waiver where the write is made caches it, and a hit skips the write |
 | Binds an attribute of one of your classes (`Cfg.items = Cfg.items + [x]`, `Cfg.count += 1`, `setattr(Cfg, "k", v)`) | Warns ([`IMPURE-SCOPE-MUTATION`](warnings.md#impure-scope-mutation)) and does not store that call: a hit, or a new process, would leave the class as it was. A waiver where the write is made caches it, as for a process setting |
 | Reads the network or a database (`requests.get`, `pd.read_sql`) | Warns ([`KEY-NETWORK-READ`](warnings.md#key-network-read)) and caches. `ttl=` answers it and silences the warning |
 | Reads the clock, a random UUID, or an environment variable by computed name | Warns ([`KEY-AMBIENT-READ`](warnings.md#key-ambient-read)) and caches the first value |

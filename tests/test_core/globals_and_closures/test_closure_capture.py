@@ -48,8 +48,9 @@ def test_str_capture_distinguishes_closures():
 
 
 def test_nonlocal_counter_still_hits():
-    """A reassigned (`nonlocal`) counter must be excluded from the key so the
-    function still caches across calls."""
+    """A reassigned (`nonlocal`) counter whose write is waived (a hit may
+    skip it) must be excluded from the key so the function still caches
+    across calls. Unwaived, the call runs uncached."""
     c = Cash(backend=InMemoryBackend())
 
     def build():
@@ -58,7 +59,7 @@ def test_nonlocal_counter_still_hits():
         @c.cache
         def f(a, b):
             nonlocal n
-            n += 1  # STORE_DEREF -> excluded from key
+            n += 1  # @cash:assume-safe -- STORE_DEREF -> excluded from key
             return a + b
 
         f(1, 2)

@@ -159,10 +159,12 @@ class TestNoOverInvalidation:
         # The STORE_GLOBAL for COUNTER lives in the GENEXP's code object, not
         # the outer one. Recursing reads without recursing writes would fold a
         # drifting counter and miss forever. This is the regression that pins
-        # the two channels together.
+        # the two channels together. The write is waived: unwaived, a call
+        # that rebinds a global runs uncached.
         mod = make_module(
             "compglobals_walrus",
-            "COUNTER = 0\ndef f(v):\n    global COUNTER\n    return len(list((COUNTER := COUNTER + x) for x in v))\n",
+            "COUNTER = 0\ndef f(v):\n    global COUNTER\n"
+            "    return len(list((COUNTER := COUNTER + x) for x in v))  # @cash:assume-safe\n",
         )
         c = Cash()
         f = c.cache(mod.f)

@@ -166,6 +166,7 @@ class MissKind(str, Enum):
     MOCKED = "a helper is a mock"
     UNWALKABLE = "helpers could not all be keyed"
     HANDED = "handed a function that changes state"
+    SCOPE_WRITE = "rebinds a global or captured variable"
     UNTRACKABLE = "code picked by a run-time name"
     TRACE = "code picked by a run-time name changed"
     #: The trace kept beside the key (`code_trace`) saw code the call ran

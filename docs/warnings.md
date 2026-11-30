@@ -1177,6 +1177,18 @@ waiver where the write is made (`# @cash:assume-safe` on its line, `with
 cash.assume_safe():` around it, `assume_safe=True`) stores it again, and a
 hit then skips the write.
 
+<!-- claim: cash/decorator/runtime.py:KeyBuilder._rebinds_its_scope @3f56b2a2, cash/decorator/scope_writes.py:unwaived_writes @5f89a77b -->
+A function that rebinds a module global or a variable it closes over
+(`global N; N = N + 1`, `nonlocal n; n += 1`), in its own body, in a helper
+it calls or in a cached function it runs, is reported here too, and every
+call runs uncached: plain Python reads the new value on the next call,
+which the key does not hold and a hit would not set. A variable of the
+call that a function defined inside it rebinds is not such state. A waiver
+where the write is made (`# @cash:assume-safe` on its line, on its
+`global` / `nonlocal` line or on the `def` line, or `assume_safe=True`)
+caches it again, and a hit then skips the write and returns what the first
+call returned.
+
 **Why it matters.** A hit skips the change, so a counter stops counting. cash
 also stops folding that variable into the key, so a change you make to it
 elsewhere no longer invalidates the entry. While other threads are running,
@@ -1420,7 +1432,7 @@ program runs.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/decorator/runtime.py:KeyBuilder.resolve @8554213c -->
+<!-- claim: cash/decorator/runtime.py:KeyBuilder.resolve @e3ddd728 -->
 **What happened.** Something raised while cash built the cache key. The
 message names the exception and, when it can, the argument type. The call ran
 and returned its real result, uncached.
@@ -2050,7 +2062,7 @@ first cached call differs between runs. Turn the check off with
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/decorator/runtime.py:KeyBuilder.resolve @8554213c -->
+<!-- claim: cash/decorator/runtime.py:KeyBuilder.resolve @e3ddd728 -->
 **What happened.** An argument could not be hashed, so no key could be built.
 The message names the type, says the value is nested in a container, or says
 it is nested too deeply to key: deeper than pickle follows, such as a long

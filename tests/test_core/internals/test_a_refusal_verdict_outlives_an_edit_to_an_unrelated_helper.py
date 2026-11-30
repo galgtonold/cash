@@ -55,13 +55,13 @@ def _helper(prep=PREP, edited=None, writing=None, hidden=HIDDEN):
     parts = [prep, hidden]
     for i in range(N_OTHERS):
         if i == writing:
-            body = "global COUNT\n    COUNT = x\n    return x"
+            body = "STORE.append(x)\n    return x"
         elif i == edited:
             body = f"return x * {i} + 1"
         else:
             body = f"return x * {i}"
         parts.append(_other(i, body))
-    return "COUNT = 0\n" + "".join(parts)
+    return "STORE = []\n" + "".join(parts)
 
 
 JOB = """
