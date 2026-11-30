@@ -1175,7 +1175,7 @@ def fetch_user(uid):
     return requests.get(url).json()   # @cash:assume-safe
 ```
 
-<!-- claim: cash/analysis/annotations.py:audited_lines @5aa0a42f -->
+<!-- claim: cash/analysis/annotations.py:audited_lines @2ec7d74a -->
 The comment covers that statement only (put it on the line the warning names,
 on the opening line of a call that spans lines, or on the line above), so code
 added later is still checked. In a method chain over several lines, the warning

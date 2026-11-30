@@ -393,9 +393,9 @@ def audited_lines(src: str) -> tuple[frozenset[int], bool]:
 
     An annotation on its own line waives the statement BELOW it as well as
     itself, because that is how people write ``# noqa`` once the line is long.
-    On the ``def`` line it waives the function-scoped findings instead: a read
-    of a mutated global is a property of the whole body and carries no line, so
-    there is no statement to attach it to.
+    On the ``def`` line it waives the function-scoped findings instead, and
+    every read of a mutated global, which is also a property of the whole
+    body (`helper_walk._drop_audited`).
     """
     lines = src.splitlines()
     marked: set[int] = set()

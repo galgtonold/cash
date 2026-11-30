@@ -1250,7 +1250,16 @@ def build_report(rows):
     return summarise(rows)
 ```
 
-On the `def` line, the comment waives findings about the whole body. For
+<!-- claim: cash/analysis/mutable_globals.py:mutable_global_reads @cf411bf2, cash/analysis/helper_walk.py:_drop_audited @9ac7f1c5 -->
+A `mutable_global` finding is listed once for each line that reads or changes
+the global (`line 4: [mutable_global] reads module global 'RUNS' ...`). The
+comment on such a line covers that line, and the global is no longer reported
+once every line of the body that names it carries the comment. The key is the
+same with or without the comment: it only says you accept that a change to the
+global may not reach a cached result.
+
+On the `def` line, the comment waives findings about the whole body, every
+`mutable_global` finding included. For
 several lines in a row, wrap them in `with cash.assume_safe():` instead. A line
 that changes an argument in place is better fixed than waived: return a
 modified copy.

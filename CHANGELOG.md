@@ -63,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included; the block, the changes made while it runs. A change outside
   every waiver, or a waiver around the call of the cached function, still
   keeps the call from being stored, and the warning now names these fixes.
+- In a `@cash.cache` function, `# @cash:assume-safe` on the lines that read
+  or change a module global now covers that global's `[mutable_global]`
+  finding in `IMPURE-SIDE-EFFECTS`. The finding is listed once for each such
+  line (`line 4: [mutable_global] reads module global 'RUNS' ...`) and goes
+  away once every one of them is waived. Before, a waived
+  `RUNS.append(x)` still warned, and only the comment on the `def` line
+  (which still works) reached it. The key does not change.
 
 ## [0.15.0] - 2026-11-18
 

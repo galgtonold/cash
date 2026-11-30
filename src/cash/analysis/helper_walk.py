@@ -93,6 +93,7 @@ from .purity_report import (
     ANSWERED_AT_RUN_TIME,
     ISSUE_AMBIENT_READ,
     ISSUE_IMPURE_CALL,
+    ISSUE_MUTABLE_GLOBAL,
     ISSUE_SCOPE_MUTATION,
     ISSUE_UNTRACKABLE_DEP,
     READ_ONLY_ISSUE_KINDS,
@@ -1483,13 +1484,23 @@ def _waived_lines(src: str, tree: ast.AST, func: Any) -> tuple[frozenset[int], b
 
 
 def _drop_audited(issues: list[PurityIssue], audited: frozenset[int], function_scope: bool) -> list[PurityIssue]:
-    """*issues* without those the waivers cover."""
+    """*issues* without those the waivers cover.
+
+    A finding on a line is covered by a waiver on that line (or on the
+    opening line of its statement); one about the whole body by the waiver
+    on the ``def`` line. A ``mutable_global`` finding is about both: it
+    names a line that reads or changes the global, and the ``def`` line
+    waives the body's reads of globals too.
+    """
     if not audited and not function_scope:
         return issues
     return [
         issue
         for issue in issues
-        if not ((issue.line in audited or issue.waiver_line in audited) if issue.line else function_scope)
+        if not (
+            (function_scope and (not issue.line or issue.kind == ISSUE_MUTABLE_GLOBAL))
+            or (issue.line and (issue.line in audited or issue.waiver_line in audited))
+        )
     ]
 
 

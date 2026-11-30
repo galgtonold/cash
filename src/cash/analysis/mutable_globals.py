@@ -126,18 +126,49 @@ def mutable_global_reads(
     freevars = set(getattr(plain_getattr(func, "__code__", None), "co_freevars", ()) or ())
     own_name = plain_getattr(func, "__name__", None)
     candidates = (read_names.keys() & modified) - locals_ - freevars - BUILTIN_NAMES
-    return [
-        PurityIssue(
-            kind=ISSUE_MUTABLE_GLOBAL,
-            description=(
-                f"reads module global {name!r} that is reassigned or mutated "
-                f"elsewhere - cached results won't reflect changes to it; pass "
-                f"it as an argument or declare it via depends_on"
-            ),
-            where=qualname,
-            line=0,
-            subject=name,
+    names = [name for name in sorted(candidates) if name != own_name and name in module_ns]
+    if not names:
+        return []
+    where_named = _lines_naming(func_def, frozenset(names))
+    issues = []
+    for name in names:
+        description = (
+            f"reads module global {name!r} that is reassigned or mutated "
+            f"elsewhere - cached results won't reflect changes to it; pass "
+            f"it as an argument or declare it via depends_on"
         )
-        for name in sorted(candidates)
-        if name != own_name and name in module_ns
-    ]
+        # One finding per line that names it, so a waiver on that line
+        # covers that line; the global stays reported until every line
+        # that reads or changes it is waived. None found (it reached the
+        # read names some other way): one finding about the whole body.
+        for line, statement_line in where_named.get(name, [(0, 0)]):
+            issues.append(
+                PurityIssue(
+                    kind=ISSUE_MUTABLE_GLOBAL,
+                    description=description,
+                    where=qualname,
+                    line=line,
+                    subject=name,
+                    waiver_line=statement_line if statement_line != line else 0,
+                )
+            )
+    return issues
+
+
+def _lines_naming(func_def: ast.AST, names: frozenset[str]) -> dict[str, list[tuple[int, int]]]:
+    """For each of *names*, the lines of *func_def*'s body that name it, in
+    order, each with the opening line of the statement holding it (where a
+    ``# @cash:assume-safe`` on a statement spanning lines sits)."""
+    body = getattr(func_def, "body", None)
+    if not isinstance(body, list):
+        return {}
+    found: dict[str, dict[int, int]] = {}
+    stack: list[tuple[ast.AST, int]] = [(node, node.lineno) for node in body]
+    while stack:
+        node, opening = stack.pop()
+        if isinstance(node, ast.stmt):
+            opening = node.lineno
+        elif isinstance(node, ast.Name) and node.id in names:
+            found.setdefault(node.id, {}).setdefault(node.lineno, opening)
+        stack.extend((child, opening) for child in ast.iter_child_nodes(node))
+    return {name: sorted(lines.items()) for name, lines in found.items()}

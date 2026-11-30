@@ -14,9 +14,9 @@ the diff that grants it.
 Placement:
 
 * on the statement's own line, or on its own line directly above it
-* on the ``def`` line it waives the FUNCTION-scoped findings instead --
-  ``mutable_global`` is a property of the whole body and carries no line
-  number, so there is no statement to attach it to.
+* on the ``def`` line it waives the FUNCTION-scoped findings instead, and
+  every ``mutable_global`` finding: a read of a changed global is also a
+  property of the whole body.
 
 It is honoured in ``strict=True`` too: a line you audited is audited.
 """
@@ -120,8 +120,8 @@ def test_a_statement_added_later_is_reported_again(tmp_path):
 
 
 def test_the_def_line_waives_function_scoped_findings_only(tmp_path):
-    """``mutable_global`` has no line, so it needs somewhere else to live --
-    and waiving it must not quietly waive the statements too."""
+    """The ``def`` line waives ``mutable_global`` -- and waiving it must not
+    quietly waive the statements too."""
 
     def reads_and_writes(uid):  # @cash:assume-safe
         REGISTRY["seen"] = uid  # a real scope mutation, still flagged
