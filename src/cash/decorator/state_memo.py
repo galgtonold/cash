@@ -679,11 +679,11 @@ class StateMemo:
 
 def memo_for(spec: CachedFunction) -> StateMemo | None:
     """*spec*'s memo, made on first use; None when the memo is off or the
-    function cannot take one (see `hit_memo.plain_spec`)."""
+    function cannot take one (see `hit_memo.state_spec`)."""
     memo = spec.state_memo
     if memo is not None:
         return memo or None
-    if not ENABLED or not hit_memo.plain_spec(spec):
+    if not ENABLED or not hit_memo.state_spec(spec):
         spec.state_memo = False
         return None
     memo = spec.state_memo = StateMemo(spec)

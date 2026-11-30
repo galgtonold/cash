@@ -438,7 +438,7 @@ A call is keyed in full, as above, when:
 - what the key reads holds a value no watcher covers: a list or set global,
   an instance of your own class, a random generator, an environment variable,
   a data source;
-- the function is `async`, or uses `key=`, `dynamic_depends_on=`,
+- the function is `async`, or uses `key=`, `ignore=` (or `cash.Ignore`), `dynamic_depends_on=`,
   `file_depends_on=` or a seeded random generator;
 - it runs inside another cached call or a tracked notebook statement;
 - it missed since it was last met, or a cached function it calls did.
@@ -451,7 +451,9 @@ A call keyed in full still reuses part of the work: the code segment of the
 key (the function's code, its helpers' and cached callees', the globals,
 captures and defaults they read) is remembered per function and reused while
 the same watchers show nothing it reads moved and cash's own state it reads
-(registrations, pins, learned mutations, settings) is unchanged. A segment
+(registrations, pins, learned mutations, settings) is unchanged. That holds
+for a function with ignored parameters too, as the segment reads no
+argument; not for one with a `key=` function. A segment
 that read the random seed state or an environment variable is not
 remembered.
 <!-- claim: cash/decorator/key_values.py:left_out_whole @78b8afc2, cash/decorator/hit_memo.py:_Scan.global_value @db3de99d -->

@@ -2628,11 +2628,24 @@ def memo_for(spec: CachedFunction, runner: Any) -> HitMemo | None:
 
 
 def plain_spec(spec: CachedFunction) -> bool:
+    """Can *spec* take the fast hit path? Not with ``ignore=`` or ``key=``:
+    the path finds a call by every argument it was given (`cwatch.memo_key`),
+    which is not the check the key makes of them."""
+    return spec.arg_key is None and state_spec(spec)
+
+
+def state_spec(spec: CachedFunction) -> bool:
+    """Can *spec*'s state segment be remembered (`state_memo`)? ``ignore=``
+    alone does not stop it: the remembered part (`KeyBuilder._code_state_pre`)
+    reads no argument, only which parameters are ignored, which the
+    decoration fixes, and the ignored list is folded on every call with the
+    rest (`KeyBuilder._code_state_post`). A ``key=`` function does."""
     import inspect
 
+    arg_key = spec.arg_key
     return not (
         inspect.iscoroutinefunction(spec.func)
-        or spec.arg_key is not None
+        or (arg_key is not None and arg_key.key_fn is not None)
         or spec.dynamic_depends_on
         or spec.declared_files
         or spec.seed_params
