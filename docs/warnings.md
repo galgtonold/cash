@@ -1177,13 +1177,19 @@ waiver where the write is made (`# @cash:assume-safe` on its line, `with
 cash.assume_safe():` around it, `assume_safe=True`) stores it again, and a
 hit then skips the write.
 
-<!-- claim: cash/decorator/runtime.py:KeyBuilder._rebinds_its_scope @933ccc86, cash/decorator/scope_writes.py:unwaived_writes @5f89a77b -->
+<!-- claim: cash/decorator/runtime.py:KeyBuilder._rebinds_its_scope @933ccc86, cash/decorator/scope_writes.py:unwaived_writes @5dd39e86 -->
 A function that rebinds a module global or a variable it closes over
 (`global N; N = N + 1`, `nonlocal n; n += 1`), in its own body, in a helper
 it calls or in a cached function it runs, is reported here too, and every
 call runs uncached: plain Python reads the new value on the next call,
 which the key does not hold and a hit would not set. A variable of the
-call that a function defined inside it rebinds is not such state. A waiver
+call that a function defined inside it rebinds is not such state. Nor is a
+pure counter: a name nothing the call runs reads except to move itself on
+(`N += k`, `N = N + k`, `N = N - 1`, with `k` a constant, a local or a name
+the call does not rebind) cannot change what it returns, so the call is
+cached with the IMPURE-SIDE-EFFECTS warning and a hit skips the step. Any
+other read of it (in the return, a condition, a helper, an argument,
+`globals()`, `getattr`) runs the call uncached. A waiver
 where the write is made (`# @cash:assume-safe` on its line, on its
 `global` / `nonlocal` line or on the `def` line, or `assume_safe=True`)
 caches it again, and a hit then skips the write and returns what the first

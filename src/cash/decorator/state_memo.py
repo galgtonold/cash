@@ -72,6 +72,8 @@ differs. Without the C extension there is no proof and nothing is reused.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import sys
 import time
@@ -93,7 +95,7 @@ from .globals_fold import READS_FOLDED
 from .helper_fold_memo import STATE_CAPTURE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from .cached_function import CachedFunction
 
@@ -686,9 +688,35 @@ class StateMemo:
             )
 
 
+#: Set around a build that is neither a key nor a check (`set_aside`):
+#: the state a miss stores before its body. It is built in full, and
+#: leaves the memo as the key builds left it.
+_SET_ASIDE: contextvars.ContextVar[bool] = contextvars.ContextVar("_cash_state_memo_set_aside", default=False)
+
+
+@contextlib.contextmanager
+def set_aside() -> Iterator[None]:
+    """No memo for what is built in this block (`memo_for` gives None).
+
+    A miss builds its state with the classes of module data keyed in full
+    before its body (`CallRunner._closure_check`), once a call. Through
+    the memo it took the turn the memo leaves the function's first build
+    (`StateMemo._scan`) and scanned its world for a segment no key reads,
+    and the key's own segment was scanned for again a call later, after
+    its fast hits had started: it was never reused."""
+    token = _SET_ASIDE.set(True)
+    try:
+        yield
+    finally:
+        _SET_ASIDE.reset(token)
+
+
 def memo_for(spec: CachedFunction) -> StateMemo | None:
     """*spec*'s memo, made on first use; None when the memo is off or the
-    function cannot take one (see `hit_memo.state_spec`)."""
+    function cannot take one (see `hit_memo.state_spec`), or inside
+    `set_aside`."""
+    if _SET_ASIDE.get():
+        return None
     memo = spec.state_memo
     if memo is not None:
         return memo or None

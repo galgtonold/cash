@@ -14,6 +14,8 @@ where none is found.
 
 from __future__ import annotations
 
+import os
+import re
 import textwrap
 
 from tests._scripts import run_python
@@ -109,10 +111,13 @@ SCRIPT = textwrap.dedent(
 def test_answers_are_inspect_s_and_a_file_no_module_has_needs_no_walk(tmp_path):
     (tmp_path / "check.py").write_text(SCRIPT, encoding="utf-8")
     out = run_python("check.py", cwd=tmp_path).stdout
-    assert "PYX-KEYED None 0" in out, out
-    assert "PYX-LINES OSError 0 OSError" in out, out
-    assert "PYX (None, 0) None" in out, out
-    assert "PYX-MODULE None 0 None" in out, out
+    # Windows asks inspect every time (file names there have spellings the
+    # proof does not cover), so only the answers are cash's own there.
+    walks = r"\d+" if os.name == "nt" else "0"
+    assert re.search(rf"PYX-KEYED None {walks}\n", out), out
+    assert re.search(rf"PYX-LINES OSError {walks} OSError\n", out), out
+    assert re.search(rf"PYX \(None, {walks}\) None\n", out), out
+    assert re.search(rf"PYX-MODULE None {walks} None\n", out), out
     assert "ZIP-MODULE True" in out, out
     assert "STEM None None" in out, out
     assert "ZIP True" in out, out
