@@ -31,7 +31,7 @@ from ..source_reading import getsource, getsourcelines
 from ..tracking.randomness import rng_carrier_kind
 from ..value_types import IMMUTABLE_VALUE_TYPES
 from .arg_hashing import CODE_VALUE_TYPES, is_opaque
-from .call_state import CAPTURE_WATCH, KEY_BUILD_DIGESTS, KeyBuildFailed
+from .call_state import CAPTURE_WATCH, KEY_BUILD_DIGESTS, KeyBuildFailed, shared_value_part
 from .function_identity import code_fingerprint, hash_callable_source
 from .key_values import (
     SYNC_TYPES,
@@ -1469,7 +1469,7 @@ class ClosureFold:
             # cannot be hashed runs the call uncached rather than being
             # left out of the key.
             try:
-                h = self._values.table_digest("capture", v, lambda: capture_digest(self._args, v))
+                h = self._capture_digest(v)
             except _UNHASHABLE_CAPTURE_ERRORS as e:
                 raise unhashable_capture(func, name, v, e) from e
             pending = CAPTURE_WATCH.get()
@@ -1487,6 +1487,14 @@ class ClosureFold:
                     h = f"{h}:{code_digest}"
             return (name, h)
         return None
+
+    def _capture_digest(self, v: Any) -> str:
+        """`capture_digest` of a read-only captured value. One that is plain
+        data is hashed once a call (`shared_value_part`): its digest holds
+        no code, so the key and the check before the body take the same."""
+        if plain_data_kind(v) is None:
+            return self._values.table_digest("capture", v, lambda: capture_digest(self._args, v))
+        return shared_value_part("capture", v, None, lambda: capture_digest(self._args, v))
 
     def fold_defaults(
         self,
@@ -1544,7 +1552,13 @@ class ClosureFold:
             # pickle would write of it (a name, or nothing): it is its code
             # and what it was built with, as wherever else a callable is
             # held (`HelperIdentity.defaults_digest`).
-            digest = self._helpers.defaults_digest(pos, kwd, frozenset({id(func)}))
+            if all(plain_data_kind(v) is not None for v in (*pos, *kwd.values())):
+                # Values alone: hashed once a call (`shared_value_part`).
+                digest = shared_value_part(
+                    "defaults", func, leave_out, lambda: self._helpers.defaults_digest(pos, kwd, frozenset({id(func)}))
+                )
+            else:
+                digest = self._helpers.defaults_digest(pos, kwd, frozenset({id(func)}))
         except (TypeError, pickle.PicklingError, AttributeError, OverflowError) as e:
             return self._defaults_unhashable(func_name, pos, kwd, e)
         return self._finish_defaults_fold(func, state_hash, digest, pos, kwd, pinnable, leave_out)
@@ -1632,7 +1646,7 @@ class ClosureFold:
         if not isinstance(func, functools.partial):
             return state_hash
         try:
-            bound = self._args.hash_payload(func.args, func.keywords)
+            bound = shared_value_part("partial", func, None, lambda: self._args.hash_payload(func.args, func.keywords))
         except (TypeError, pickle.PicklingError, AttributeError, OverflowError, ValueError) as e:
             suspect = self._args.first_unhashable_arg_type(func.args, func.keywords)
             what = "a value" if suspect == "<unknown>" else f"a {suspect}"
@@ -1717,7 +1731,10 @@ class ClosureFold:
             if not bound:
                 return state_hash
         try:
-            self_hash = self._args.hash_payload((owner,), {})
+            # By value alone, as the key build of the same call took it
+            # (`shared_value_part`): the full state the call is checked on
+            # before its body hashed the same instance again.
+            self_hash = shared_value_part("bound self", owner, None, lambda: self._args.hash_payload((owner,), {}))
         except (TypeError, pickle.PicklingError, AttributeError, OverflowError) as e:
             owner_type = class_name(type(owner))
             self._notices.warn_once(

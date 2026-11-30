@@ -88,6 +88,7 @@ from .cache_metadata import CacheMetadata
 from .cached_function import CachedFunction
 from .call_state import (
     CACHE_MISS,
+    CALL_VALUE_PARTS,
     CAPTURE_WATCH,
     CARRIER_LOOKUPS,
     HELD_BY_NAME,
@@ -1748,6 +1749,10 @@ class CallRunner:
         keyed_token = KEYED_PARTS.set(call.keyed_parts)
         call.content_keyed = ContentKeyed()
         content_token = CONTENT_KEYED.set(call.content_keyed)
+        # What the build hashes by value alone, for this call's checks
+        # before its body (`CALL_VALUE_PARTS`).
+        call.value_parts = {}
+        parts_token = CALL_VALUE_PARTS.set(call.value_parts)
         try:
             if copies is None:
                 built, call.capture_watch, call.ledger = self._keys.resolve(spec, args, kwargs)
@@ -1757,6 +1762,7 @@ class CallRunner:
                     spec, copies.args, copies.kwargs, split, refused=copies.refused
                 )
         finally:
+            CALL_VALUE_PARTS.reset(parts_token)
             CONTENT_KEYED.reset(content_token)
             KEYED_PARTS.reset(keyed_token)
             CALL_POLARS.reset(polars_token)
@@ -1794,6 +1800,7 @@ class CallRunner:
         if pt is not None:
             _phases.close_window(pt, window)
         checked_token = _CHECKED_CALL.set((spec, call))
+        parts_token = CALL_VALUE_PARTS.set(call.value_parts)
         try:
             hit = self._try_get_cached(
                 call.cache_key,
@@ -1811,6 +1818,7 @@ class CallRunner:
                 lambda: self._keys.carried_helpers_digest(spec, args, kwargs, call),
             )
         finally:
+            CALL_VALUE_PARTS.reset(parts_token)
             _CHECKED_CALL.reset(checked_token)
         call.cash_overhead = _perf_counter() - overhead_t0
         if pt is not None:
@@ -1852,7 +1860,11 @@ class CallRunner:
                 # What an entry stored without a trace of its own is checked
                 # on (`_closure_check`), built now, before the body, as the
                 # key is and as the next call checks it.
-                call.full_state = (self._full_closure_state(func_name),)
+                parts_token = CALL_VALUE_PARTS.set(call.value_parts)
+                try:
+                    call.full_state = (self._full_closure_state(func_name),)
+                finally:
+                    CALL_VALUE_PARTS.reset(parts_token)
             if call.needs_trace and call.narrowed and copies is None:
                 # Not for an iterator argument, whose key copy is read (that
                 # call's strict trace judges against its narrowed key alone).
