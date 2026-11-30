@@ -1773,7 +1773,7 @@ class CallRunner:
 
         if pt is not None:
             window = _phases.open_window(pt, _phases.READ_FETCH)
-        raw_metadata, cached_data = self._backend_slot.read(call.cache_key)
+        raw_metadata, cached_data = self._backend_slot.read(call.cache_key, spec.frozen)
         call.metadata = CacheMetadata.from_dict(raw_metadata) if raw_metadata is not None else None
         if pt is not None:
             _phases.close_window(pt, window)
@@ -2031,7 +2031,7 @@ class CallRunner:
         (``CallRunner._chunks_are_intact``, ``FileDeps.auto_file_deps_fresh``) as they are added.
         One function decides whether an entry may be served.
         """
-        raw_metadata, cached_data = self._backend_slot.read(call.cache_key)
+        raw_metadata, cached_data = self._backend_slot.read(call.cache_key, spec.frozen)
         if raw_metadata is None:
             return CACHE_MISS
         metadata = CacheMetadata.from_dict(raw_metadata)

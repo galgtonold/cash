@@ -74,7 +74,7 @@ from ..exceptions import SOURCE_RETRIEVAL_ERRORS
 from ..install_paths import top_package
 from ..loaded_code import code_objects_of
 from ..purity import is_pure, is_stateful
-from ..source_reading import own_source, read_code_file
+from ..source_reading import code_file_digest, own_source, read_code_file
 from . import scan_store, tree_memo
 from .helper_bindings import (
     UNRESOLVED,
@@ -613,7 +613,7 @@ def _visited_file_digest(obj: Any, filename: str) -> str | None:
 
 def _file_digest(filename: str) -> str | None:
     try:
-        return hashlib.blake2b(read_code_file(filename), digest_size=20).hexdigest()
+        return code_file_digest(filename)
     except OSError:
         return None
 

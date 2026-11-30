@@ -26,7 +26,7 @@ from .. import _weak, phase_times
 from ..config.schema import CashConfig
 from ..tracking.read_classification import register_cache_dir
 from ..tracking.tracker_context import untracked
-from . import compression, frame_sharing, write_cost
+from . import compression, frame_sharing, frozen_handback, write_cost
 from ._base import CacheBackend, MetadataDict, entry_expired
 from ._writes import PendingWrites
 from .cache_dir import (
@@ -703,7 +703,7 @@ class FileBackend(CacheBackend):
             else:
                 value = restore_value(metadata, payload)
                 if (
-                    (wanted or metadata.get("frozen"))
+                    (wanted or frozen_handback.entry_frozen(key, metadata))
                     and type(payload) is bytes
                     and metadata.get("serializer_cls", PickleSerializer) is PickleSerializer
                 ):

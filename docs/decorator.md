@@ -1018,6 +1018,12 @@ When a function's hits keep copying a result other code holds,
 [`CACHE-HIT-COPIES-HELD`](warnings.md#cache-hit-copies-held) suggests
 `frozen=True` once.
 
+<!-- claim: cash/backends/frozen_handback.py:entry_frozen @0413e54e -->
+`frozen=` is not part of the key, and a hit follows the setting the function
+has now: adding `frozen=True` makes the hits of results stored before hand
+back one object at once, and taking it off gives every hit its own copy
+again from the next call on.
+
 In a notebook too: `model = train(data)` in one cell and `score(model, batch)`
 in the next key `model` by the call that made it, as a script does, so the
 notebook and a script share `score`'s entries. That holds after a restart,
