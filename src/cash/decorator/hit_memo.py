@@ -81,6 +81,7 @@ from .._user_attrs import named_attr, plain_getattr
 from ..analysis import text_store
 from ..analysis.helper_code import own_code_is_user
 from ..jit_functions import is_jit_type, jit_python_function
+from ..kept_state import reduce_with_own_state
 from ..loaded_modules import loaded_module
 from ..source_reading import own_source
 from ..tracking.tracker_context import active_tracker
@@ -2020,9 +2021,15 @@ class _CodeNamingPickler(pickle.Pickler):
         self.met = met
 
     def reducer_override(self, obj: Any) -> Any:
-        if self.met is not None and isinstance(obj, _CODE_TYPES) and is_user_code_object(obj):
-            self.met.append(obj)
-        return NotImplemented
+        if isinstance(obj, _CODE_TYPES):
+            if self.met is not None and is_user_code_object(obj):
+                self.met.append(obj)
+            return NotImplemented
+        # An object pickled by reference (a logger, a registry found by a
+        # lookup): with its attributes, as the key holds it. Its plain
+        # pickle is its name, and the probe stood still while the key moved.
+        reduced = reduce_with_own_state(obj)
+        return NotImplemented if reduced is None else reduced
 
 
 def _deep_content(v: Any, met: list | None = None) -> bytes:

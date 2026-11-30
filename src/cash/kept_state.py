@@ -62,6 +62,7 @@ __all__ = [
     "load_flat",
     "named_now",
     "one_keying",
+    "reduce_with_own_state",
     "reducers",
     "restore_with_dict",
     "restores_alike_apart",
@@ -2759,6 +2760,29 @@ def _reduce_by_reference_for_key(obj: Any, reducer: Any) -> Any:
     if isinstance(reduced, str):
         return _by_name_reduce(obj, reduced, attrs)
     return (reduced[0], reduced[1], attrs, *reduced[3:])
+
+
+def reduce_with_own_state(obj: Any) -> Any:
+    """*obj*'s reduce with the attributes it holds as its state, as a key
+    holds it (`_reduce_by_reference_for_key` inside `folding_by_reference`),
+    when *obj* pickles by reference (a logger's ``getLogger(name)``); else
+    None, as for every object whose pickle holds its state already. Only
+    hashed, never loaded.
+
+    For a digest that must change whenever the key would (`hit_memo`'s
+    probe of data read whole): a plain pickle of such an object holds its
+    name, so the probe stood still while the key moved."""
+    t = type(obj)
+    if not may_stand_by_reference(t) or t in copyreg.dispatch_table:
+        return None
+    try:
+        reduced = obj.__reduce_ex__(5)
+    except Exception:  # noqa: BLE001 - fails closed: pickled as it is, which raises the same
+        return None
+    if not stands_by_reference(reduced):
+        return None
+    with folding_by_reference():
+        return _reduce_by_reference_for_key(obj, lambda _obj: reduced)
 
 
 def _detached_root_logger(obj: logging.RootLogger, reduced: tuple) -> tuple:
