@@ -232,8 +232,8 @@ class TestTypeHasherRegistry:
         assert hasattr(cash, "register_hasher")
         assert callable(cash.register_hasher)
 
-    def test_hasher_priority_cash_hash_first(self):
-        """_cash_lineage_hash attribute should take priority over registered hasher."""
+    def test_hasher_priority_registered_hasher_before_lineage(self):
+        """A registered hasher keys the value, not the statement tag it carries."""
         c = Cash()
 
         class MyData:
@@ -250,17 +250,19 @@ class TestTypeHasherRegistry:
         def process(data):
             return data.value * 2
 
-        # Two different values but same _cash_lineage_hash
+        # Two different values but the same tag; then an equal value.
         d1 = MyData(5)
         d2 = MyData(10)
+        d3 = MyData(5)
 
         process(d1)
         process(d2)
+        process(d3)
 
         calls = c.drain_decorator_calls()
-        assert len(calls) == 2
-        # Second call should be a hit because _cash_lineage_hash is the same
-        assert calls[1]["cache_hit"] is True
+        assert len(calls) == 3
+        assert calls[1]["cache_hit"] is False, "the tag must not stand for a different value"
+        assert calls[2]["cache_hit"] is True
 
 
 # ============================================================================

@@ -1202,7 +1202,8 @@ class ContentKeyed:
         #: a walked argument may hold it, so none counts.
         self.hooked = False
         #: ``{id(argument): argument}`` keyed by the notebook statement's
-        #: lineage tag (`ArgHasher.key_part`, step 7). The tag says which
+        #: lineage tag (`ArgHasher.key_part`, step 7 or 10): a frozen
+        #: result, or one whose content cannot be keyed. The tag says which
         #: statements made the value, so a key match says it holds what it
         #: held when the entry was stored, as for `covers`. But the tag does
         #: not move while the call runs, so the check after the body hashes
@@ -1232,6 +1233,14 @@ _NOT_CONTENT, _DIGESTED, _WALKED, _TAGGED = 0, 1, 2, 3
 #: call one of whose arguments the key holds by its statement tag
 #: (`content_only`): no tag stands for a value's content then.
 _CONTENT_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("cash_content_only", default=False)
+
+#: Set while the arguments are hashed again because their content could
+#: not be keyed (`ArgHasher.hash_payload`): an argument a notebook
+#: statement tagged then stands by its tag instead of its walked content.
+_TAG_STANDS_IN: contextvars.ContextVar[bool] = contextvars.ContextVar("cash_tag_stands_in", default=False)
+
+#: What the payload walk raises on an argument it cannot key by content.
+_UNWALKABLE = (TypeError, pickle.PicklingError, AttributeError, OverflowError)
 
 
 @contextlib.contextmanager
@@ -2521,7 +2530,20 @@ class ArgHasher:
         ``log.setLevel(10)``.
         """
         with kept_state.folding_by_reference():
-            return self._hash_payload(args, kwargs)
+            try:
+                return self._hash_payload(args, kwargs)
+            except _UNWALKABLE:
+                if _TAG_STANDS_IN.get() or not any(
+                    self._trusted_lineage(a) is not None for a in itertools.chain(args, kwargs.values())
+                ):
+                    raise
+            # An argument a notebook statement tagged whose content cannot
+            # be keyed (it holds a lock, an open handle) stands by its tag.
+            token = _TAG_STANDS_IN.set(True)
+            try:
+                return self._hash_payload(args, kwargs)
+            finally:
+                _TAG_STANDS_IN.reset(token)
 
     def _hash_payload(self, args: tuple, kwargs: dict) -> str:
         """`hash_payload`, its state folded."""
@@ -2604,6 +2626,8 @@ class ArgHasher:
             content.walked[id(arg)] = arg
         elif kind == _TAGGED:
             content.tagged[id(arg)] = arg
+            # Walked in the attempt the tag replaced (`hash_payload`).
+            content.walked.pop(id(arg), None)
         return part
 
     def _payload_bytes(self, args: tuple, kwargs: dict, hashed_args: tuple, hashed_kwargs: dict) -> bytes:
@@ -2761,10 +2785,15 @@ class ArgHasher:
         6. A builtin content hasher (pandas, numpy, polars, pyarrow,
            ...): byte-stable across processes, so a persisted entry
            survives a restart where a session tag would not.
-        7. The statement or frozen lineage tag, for a value with no
-           content hasher: cheap and current within the session.
+        7. A frozen result's lineage tag, while it passes its audit.
         8. A hasher registered for the type.
-        9. The value itself, which the payload walk pickles.
+        9. The value itself, which the payload walk pickles, as it is
+           outside a notebook.
+        10. The statement lineage tag, only when the walk cannot key the
+           arguments' content (`hash_payload`). The tag says which
+           statements made the value, not what it holds: keyed by it, an
+           ``Est()`` built in one cell missed the entry an equal ``Est()``
+           from another cell (or another turn of a loop) had stored.
         """
         return self.key_part(arg)[0]
 
@@ -2866,12 +2895,10 @@ class ArgHasher:
             elif frame_memo:
                 self._frame_memo_store(arg, content_digest, since)
             return content_digest, _DIGESTED
-        # Notebook lineage hash: the authoritative, cheap identity for
-        # values that carry NO content hasher (custom objects). Kept ahead
-        # of registered hashers so a lineage-carrying object short-circuits
-        # its (possibly expensive) registered hasher within a session
-        # (test_hasher_priority_cash_hash_first).
-        if lineage is not None:
+        # A frozen result's tag, audited above (`_trusted_lineage`): it
+        # stands for the result its entry holds, which is not read again.
+        # Kept ahead of registered hashers, which would read it.
+        if lineage is not None and own_tag(arg, "_cash_lineage_src") == LINEAGE_SRC_FROZEN:
             return lineage, _TAGGED
         for type_, (hasher_fn, src_hash) in self.type_hashers.items():
             if isinstance(arg, type_):
@@ -2882,6 +2909,8 @@ class ArgHasher:
         stand_in = code_value_stand_in(arg)
         if stand_in is not None:
             return stand_in, _NOT_CONTENT
+        if lineage is not None and _TAG_STANDS_IN.get():
+            return lineage, _TAGGED
         return arg, _WALKED
 
     def _trusted_lineage(self, arg: Any) -> str | None:
