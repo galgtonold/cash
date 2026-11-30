@@ -67,6 +67,7 @@ from . import (
     code_trace,
     hit_memo,
     library_reads,
+    scope_writes,
     state_memo,
     walk_scope,
     warning_state,
@@ -88,6 +89,7 @@ from .cache_metadata import CacheMetadata
 from .cached_function import CachedFunction
 from .call_state import (
     CACHE_MISS,
+    CALL_VALUE_PARTS,
     CAPTURE_WATCH,
     CARRIER_LOOKUPS,
     HELD_BY_NAME,
@@ -154,6 +156,11 @@ logger = logging.getLogger(__name__)
 CALLEE_STATES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "_cash_callee_states", default=frozenset()
 )
+
+#: The call whose found entry is being checked (`CallRunner._try_get_cached`):
+#: the full state that check builds of its function is the state before
+#: its body, kept for a miss to store (`Call.full_state`).
+_CHECKED_CALL: contextvars.ContextVar[Any] = contextvars.ContextVar("_cash_checked_call", default=None)
 
 
 class Unkeyable(NamedTuple):
@@ -477,6 +484,50 @@ class KeyBuilder:
             )
         return handed
 
+    def _rebinds_its_scope(self, spec: CachedFunction) -> MissReason | None:
+        """Why a call of a function that rebinds a module global or a
+        variable it closes over runs uncached (`scope_writes`), warned about
+        once; None when the code it runs rebinds none, or every such write
+        is waived.
+
+        ``global N; N = N + 1``: plain Python reads what the last call left
+        and returns another result each time. The key leaves a written name
+        out, and a hit would skip the write, so the first result was served
+        for good and the counter stopped. ``assume_safe=True`` says the
+        function's writes may be skipped and keeps it cached;
+        ``strict=True`` raises `CashImpureFunctionError`.
+        """
+        func_name = spec.name
+        mode = self._registry.purity_mode(func_name)
+        if mode == "silent":
+            return None
+        try:
+            found = scope_writes.unwaived_writes(self._registry.code_functions(spec.func, func_name))
+        except Exception:  # fails closed: cannot tell what it rebinds: run uncached
+            logger.debug("scope-write check failed for %s", func_name, exc_info=True)
+            found = ["what it rebinds (its code could not be read)"]
+        if not found:
+            return None
+        what = ", ".join(found[:3]) + (f" and {len(found) - 3} more" if len(found) > 3 else "")
+        if mode == "strict":
+            raise CashImpureFunctionError(
+                f"@cash.cache(strict=True) on {func_name}: it rebinds {what}, so a cache hit would "
+                f"return what the first call returned and skip the change."
+            )
+        self._notices.warn_once(
+            CashImpurityWarning,
+            func_name,
+            "scope_write",
+            f"@cash.cache on {func_name}: it rebinds {what}. Plain Python reads the new value on the "
+            f"next call, which the cache key does not hold and a cache hit would not set, so calls run "
+            f"uncached.",
+            code="IMPURE-SCOPE-MUTATION",
+            fix="pass the value in as an argument and return the new one; or, if a cache hit may skip "
+            "the change and return what the first call returned, put `# @cash:assume-safe` on the line "
+            "that makes it; @cash.cache(assume_safe=True) waives the whole function.",
+        )
+        return MissReason(MissKind.SCOPE_WRITE, f"it rebinds {what}, so the call ran uncached")
+
     def split_for_key(self, spec: CachedFunction, args: tuple, kwargs: dict) -> _KeyCopies | None:
         """`split_for_key` with this cache's registered hashers."""
         hashers = self._args
@@ -516,6 +567,9 @@ class KeyBuilder:
         traced = needs_trace or (code_trace.on() and not coroutine)
         if self._hands_a_state_changing_callable(spec, args, kwargs):
             return Unkeyable(_HANDED), {}, {}
+        scope_write = self._rebinds_its_scope(spec)
+        if scope_write is not None:
+            return Unkeyable(scope_write), {}, {}
         ledger: dict = {}
         ledger_token = STATE_LEDGER.set(ledger)
         watch: dict = {}
@@ -1562,23 +1616,38 @@ class CallRunner:
 
     def _full_closure_state(self, func_name: str) -> str | None:
         """`KeyBuilder.full_closure_state` of cached function *func_name*
-        now, for a ``full_state`` trace item; None when there is none."""
+        now, for a ``full_state`` trace item; None when there is none.
+        Built while the entry a call of *func_name* found is checked, it is
+        that call's state before its body: kept on it (`Call.full_state`)."""
         spec = self._registry.cached.get(func_name)
         if spec is None:
             return None
         try:
-            return self._keys.full_closure_state(spec)
+            state = self._keys.full_closure_state(spec)
         except Exception:  # noqa: BLE001 - fails closed: a state that cannot be built is not the one recorded
-            return None
+            state = None
+        checked = _CHECKED_CALL.get()
+        if checked is not None and checked[0] is spec and checked[1].full_state is None:
+            checked[1].full_state = (state,)
+        return state
 
-    def _closure_check(self, spec: CachedFunction) -> tuple[list | None, str]:
+    def _closure_check(self, spec: CachedFunction, call: Call) -> tuple[list | None, str]:
         """The trace an entry of a call keyed with the classes of module data
         by their surface (`BuiltKey.narrowed`) is stored with when its own
         trace is missing or could not be built: its state with those classes
         keyed by all their code (``full_state``), checked again on every
         lookup, so nothing the key left to the trace goes unchecked. ``(None,
-        why)`` when that state cannot be built: the call is not stored."""
-        state = self._full_closure_state(spec.name)
+        why)`` when that state cannot be built: the call is not stored.
+
+        The state is the one built before the body (`Call.full_state`), as
+        the key is, since a later call checks it before its body too. Built
+        after the body, it held what the body changed: an attribute bound
+        on the instance a bound method holds (NiMARE's ``self._fit``),
+        which no call has before its body, so the entry was never served.
+        What the body changes is judged after it, as for any call (an
+        attribute it binds is stored and replayed, `attribute_changes`)."""
+        pre = call.full_state
+        state = pre[0] if pre is not None else self._full_closure_state(spec.name)
         if state is None:
             return None, "cash could not key the code of the classes it reads from module data in full"
         return [("full_state", spec.name, state)], ""
@@ -1732,6 +1801,10 @@ class CallRunner:
         keyed_token = KEYED_PARTS.set(call.keyed_parts)
         call.content_keyed = ContentKeyed()
         content_token = CONTENT_KEYED.set(call.content_keyed)
+        # What the build hashes by value alone, for this call's checks
+        # before its body (`CALL_VALUE_PARTS`).
+        call.value_parts = {}
+        parts_token = CALL_VALUE_PARTS.set(call.value_parts)
         try:
             if copies is None:
                 built, call.capture_watch, call.ledger = self._keys.resolve(spec, args, kwargs)
@@ -1741,6 +1814,7 @@ class CallRunner:
                     spec, copies.args, copies.kwargs, split, refused=copies.refused
                 )
         finally:
+            CALL_VALUE_PARTS.reset(parts_token)
             CONTENT_KEYED.reset(content_token)
             KEYED_PARTS.reset(keyed_token)
             CALL_POLARS.reset(polars_token)
@@ -1777,21 +1851,27 @@ class CallRunner:
         call.metadata = CacheMetadata.from_dict(raw_metadata) if raw_metadata is not None else None
         if pt is not None:
             _phases.close_window(pt, window)
-        hit = self._try_get_cached(
-            call.cache_key,
-            call.metadata,
-            cached_data,
-            call.call_start,
-            call.args_hash,
-            func_name,
-            call.ttl,
-            # One stored by its key when the trace a lazy import asked for
-            # was not needed (`finish_miss`) is served as such.
-            call.needs_trace and not call.trace_for_unread,
-            (args, kwargs),
-            call.content_keyed,
-            lambda: self._keys.carried_helpers_digest(spec, args, kwargs, call),
-        )
+        checked_token = _CHECKED_CALL.set((spec, call))
+        parts_token = CALL_VALUE_PARTS.set(call.value_parts)
+        try:
+            hit = self._try_get_cached(
+                call.cache_key,
+                call.metadata,
+                cached_data,
+                call.call_start,
+                call.args_hash,
+                func_name,
+                call.ttl,
+                # One stored by its key when the trace a lazy import asked for
+                # was not needed (`finish_miss`) is served as such.
+                call.needs_trace and not call.trace_for_unread,
+                (args, kwargs),
+                call.content_keyed,
+                lambda: self._keys.carried_helpers_digest(spec, args, kwargs, call),
+            )
+        finally:
+            CALL_VALUE_PARTS.reset(parts_token)
+            _CHECKED_CALL.reset(checked_token)
         call.cash_overhead = _perf_counter() - overhead_t0
         if pt is not None:
             _phases.mark(pt, _phases.CHECKS)
@@ -1828,6 +1908,15 @@ class CallRunner:
                 handed.ran_body = False
                 self._hand_back_entry(call, hit, call.metadata, getattr(call.metadata, "storage", None))
         else:
+            if call.narrowed and call.full_state is None:
+                # What an entry stored without a trace of its own is checked
+                # on (`_closure_check`), built now, before the body, as the
+                # key is and as the next call checks it.
+                parts_token = CALL_VALUE_PARTS.set(call.value_parts)
+                try:
+                    call.full_state = (self._full_closure_state(func_name),)
+                finally:
+                    CALL_VALUE_PARTS.reset(parts_token)
             if call.needs_trace and call.narrowed and copies is None:
                 # Not for an iterator argument, whose key copy is read (that
                 # call's strict trace judges against its narrowed key alone).
@@ -2764,7 +2853,7 @@ class CallRunner:
             # Its key left the code of the classes module data holds to a
             # trace there is none of: stored with a check of that code in
             # full instead.
-            trace, untraced = self._closure_check(spec)
+            trace, untraced = self._closure_check(spec, call)
             call.closure_check = trace
             if untraced and is_one_shot_iterator(res):
                 return self._untraced(spec, call, untraced, res)

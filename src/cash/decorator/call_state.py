@@ -130,6 +130,8 @@ class Call:
         "trace_for_unread",
         "narrowed",
         "closure_check",
+        "full_state",
+        "value_parts",
         "refusal_probe",
         "refusal_key",
         "args_fingerprinted",
@@ -201,6 +203,11 @@ class Call:
         #: its state with the classes of module data keyed in full.
         self.narrowed = False
         self.closure_check: list | None = None
+        #: ``(that state,)`` -- None when it could not be built -- as of
+        #: before the body (`CallRunner._closure_check`), once built.
+        self.full_state: tuple[str | None] | None = None
+        #: What its key build hashed by value alone (`CALL_VALUE_PARTS`).
+        self.value_parts: dict | None = None
         #: Whether this call keeps or drops a refusal verdict once it is
         #: checked (`CallRunner._known_refusal`), and its `RefusalVerdicts`
         #: key when the lookup made one.
@@ -323,6 +330,33 @@ CAPTURE_WATCH: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar("_
 #: and the check after the call -- hashes the value as it is then. The value
 #: is held, so its id is not reused while the entry stands.
 KEY_BUILD_DIGESTS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("_cash_key_build_digests", default=None)
+
+
+#: The parts of a call's own state that its key build hashed by value
+#: alone -- what a bound method's instance holds, what a ``partial`` binds,
+#: plain-data defaults, a captured value's content -- for the checks of the
+#: same call before its body: the full state its found entry is checked on
+#: and the one a miss stores (`CallRunner._full_closure_state`). Nothing of
+#: the user's runs between the build and those, and none of these parts
+#: depends on how classes are keyed (`HELD_BY_NAME`), so each is hashed once
+#: a call instead of twice. ``{(kind, id(value), ...): (value, digest)}``,
+#: the value held so its id is not reused; None outside such a call.
+CALL_VALUE_PARTS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("_cash_call_value_parts", default=None)
+
+
+def shared_value_part(kind: str, value: Any, extra: Any, compute: Callable[[], str]) -> str:
+    """*compute*'s digest of *value*, as this call's key build took it when
+    it did (`CALL_VALUE_PARTS`), else taken now and kept for the call."""
+    parts = CALL_VALUE_PARTS.get()
+    if parts is None:
+        return compute()
+    item = (kind, id(value), extra)
+    kept = parts.get(item)
+    if kept is not None and kept[0] is value:
+        return kept[1]
+    digest = compute()
+    parts[item] = (value, digest)
+    return digest
 
 
 #: The effective ttls of the cached functions a key build reached without a

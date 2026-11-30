@@ -21,8 +21,8 @@ carrying ``# @cash:assume-safe``) is left out the way it is for the process
 registries: `read` where it begins, `waive_since` where it ends
 (`EffectObserver.open_waiver`).
 
-Module globals are not compared here: a ``global N; N += 1`` counter is
-the documented case of state a hit skips (IMPURE-SIDE-EFFECTS).
+Module globals and captured variables are not compared here: a function
+that rebinds one runs uncached before any body (`scope_writes`).
 """
 
 from __future__ import annotations

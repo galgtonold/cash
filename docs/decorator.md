@@ -905,7 +905,7 @@ entry. That holds whenever the seed was set: before the function was
 decorated, or before `import cash` in the same script. A function
 whose own body seeds the stream is not keyed by where the caller left it.
 
-<!-- claim: cash/decorator/rng.py:replay_rng_state @42b65738, cash/decorator/runtime.py:CallRunner.finish_miss @d9e2957e -->
+<!-- claim: cash/decorator/rng.py:replay_rng_state @42b65738, cash/decorator/runtime.py:CallRunner.finish_miss @c421d01c -->
 The same holds for a generator in a module global that the body draws from
 (`rng = np.random.default_rng(42)` at module level, `rng.normal()` inside): the
 key includes where `rng` stands, and a hit moves `rng` on to where the computed
@@ -1089,6 +1089,7 @@ would skip or get wrong:
 | The body... | cash |
 |---|---|
 | Writes, posts, prints to stdout, or changes state outside the function | Warns ([`IMPURE-SIDE-EFFECTS`](warnings.md#impure-side-effects)) and caches |
+| Rebinds a module global or a variable it closes over (`global N; N = N + 1`, `nonlocal n; n += 1`), itself or in a function it calls | Warns ([`IMPURE-SCOPE-MUTATION`](warnings.md#impure-scope-mutation)) and runs every call uncached: plain Python reads the new value on the next call. A waiver where the write is made caches it, and a hit skips the write |
 | Binds an attribute of one of your classes (`Cfg.items = Cfg.items + [x]`, `Cfg.count += 1`, `setattr(Cfg, "k", v)`) | Warns ([`IMPURE-SCOPE-MUTATION`](warnings.md#impure-scope-mutation)) and does not store that call: a hit, or a new process, would leave the class as it was. A waiver where the write is made caches it, as for a process setting |
 | Reads the network or a database (`requests.get`, `pd.read_sql`) | Warns ([`KEY-NETWORK-READ`](warnings.md#key-network-read)) and caches. `ttl=` answers it and silences the warning |
 | Reads the clock, a random UUID, or an environment variable by computed name | Warns ([`KEY-AMBIENT-READ`](warnings.md#key-ambient-read)) and caches the first value |

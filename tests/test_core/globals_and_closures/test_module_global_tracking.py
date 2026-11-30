@@ -60,8 +60,10 @@ class TestModuleGlobalTracking:
             sys.modules.pop("modglobals_t2", None)
 
     def test_rebound_global_accumulator_still_caches(self):
-        # A function that REBINDS a module global (STORE_GLOBAL counter) must NOT
-        # fold it, or every call would miss (as with accumulator captures).
+        # A function that REBINDS a module global (STORE_GLOBAL counter), the
+        # write waived (a hit may skip it), must NOT fold it, or every call
+        # would miss (as with accumulator captures). Unwaived, it runs
+        # uncached (test_a_call_that_rebinds_a_global_or_captured_variable_runs_uncached).
         assert _rebind_counter(1) == 1
         assert _rebind_counter.explain(1).reason == "hit"  # same arg -> hit
 
@@ -91,7 +93,7 @@ _C = Cash()
 @_C.cache
 def _rebind_counter(x):
     global _n
-    _n += 1  # STORE_GLOBAL -> excluded from folding
+    _n += 1  # @cash:assume-safe -- STORE_GLOBAL -> excluded from folding
     return x
 
 
