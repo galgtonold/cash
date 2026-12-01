@@ -94,13 +94,16 @@ def running(before: Mapping[str, str], read: Mapping[str, str] | None) -> Iterat
         _RUNNING.reset(token)
 
 
-def for_call(met: list) -> dict[str, str] | None:
+def for_call(met: list, noted: Iterable[str] = ()) -> dict[str, str] | None:
     """``{recipe: digest}`` now for a call about to be looked up: the objects
-    the statement around it reads (`running`) and those its key's digests
-    met (*met*, `kept_state.met_by_reference`). None when there are none:
-    nothing more to check."""
+    the statement around it reads (`running`), those it noted as it began
+    (*noted*, `lookups_seen.noted`: a setting a function's code reads, noted
+    when that code was armed, before the call listened) and those its key's
+    digests met (*met*, `kept_state.met_by_reference`). None when there are
+    none: nothing more to check."""
     current = _RUNNING.get()
     keys = dict.fromkeys(current[1] if current is not None else ())
+    keys.update(dict.fromkeys(noted))
     for recipe in recipes_met(met):
         keys[_key(recipe)] = None
     if not keys:

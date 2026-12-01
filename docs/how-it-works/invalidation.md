@@ -104,7 +104,7 @@ decorator, [Writing cache-safe cells](../known-limitations.md) for notebooks.
     - **A file it or an input read** ([files](#files), below).
     - **An environment variable it reads** by name, in its own text or in a
       function or method of yours it calls, defined in a cell or a module.
-    <!-- claim: cash/tracking/reference_states.py:changed @1949e458, cash/notebook/statement/processor.py:StatementProcessor._note_reference_states @2ffa23c8, cash/tracking/reference_states.py:for_call @fafe1936, cash/tracking/lookups_seen.py:_on_call @c61001a7, cash/tracking/lookups_seen.py:_note_reads @7e6205ac, cash/tracking/lookups_seen.py:_note_globals @77198b83, cash/tracking/lookups_seen.py:_warn_unseen_once @9e53c78b -->
+    <!-- claim: cash/tracking/reference_states.py:changed @1949e458, cash/notebook/statement/processor.py:StatementProcessor._note_reference_states @2ffa23c8, cash/tracking/reference_states.py:for_call @0002ceab, cash/tracking/lookups_seen.py:_on_call @c61001a7, cash/tracking/lookups_seen.py:_note_reads @7e6205ac, cash/tracking/lookups_seen.py:_note_globals @77198b83, cash/tracking/lookups_seen.py:_warn_unseen_once @9e53c78b -->
     - **An object that pickles by reference** (by its name, as a logger
       pickles as `getLogger(name)`) held by a value it reads, or by a global
       a function it calls reads, or by a value it reads was made from. Its
@@ -142,13 +142,15 @@ decorator, [Writing cache-safe cells](../known-limitations.md) for notebooks.
       `MemoryHandler`, a `QueueHandler`) changes with every record: a
       statement logging to it runs every time, and its reason names the
       handler.
-    <!-- claim: cash/tracking/lookups_seen.py:_note_settings @9b2a8c7a, cash/tracking/lookups_seen.py:SETTINGS_MAPPINGS @aff05a26 -->
+    <!-- claim: cash/tracking/lookups_seen.py:_note_settings @9b2a8c7a, cash/tracking/lookups_seen.py:SETTINGS_MAPPINGS @aff05a26, cash/tracking/lookups_seen.py:noted @4c3f9627, cash/tracking/reference_states.py:for_call @0002ceab -->
     - **matplotlib's `rcParams`**, when its code, or a function of yours it
       calls, reads it through a module (`plt.rcParams["font.size"]`,
       `matplotlib.rcParams.get(...)`): the entry
       keeps its state as the statement found it, and is served only while
       it holds the same, however another cell set it
-      (`plt.rcParams["font.size"] = 7`).
+      (`plt.rcParams["font.size"] = 7`). So is the entry of a call of that
+      function cash stores on its own: it holds what the statement around
+      it noted, as the call began.
     <!-- claim: cash/notebook/shadow/__init__.py:Shadow._library_item @beac3c5b, cash/notebook/shadow/__init__.py:Shadow._library_now @3296947c -->
     - **A library setting its run read**:
       `sklearn.set_config(...)` or a `sklearn.config_context(...)` around

@@ -1035,7 +1035,16 @@ class CallUnit:
                 # it plain -- never look it up, never store over it.
                 return self._run_unkeyed(fn, args, kwargs, key_started)
 
-            call = _Call(fn, site, func_name, key, mutated_globals, args, kwargs, reference_states.for_call(met))
+            call = _Call(
+                fn,
+                site,
+                func_name,
+                key,
+                mutated_globals,
+                args,
+                kwargs,
+                reference_states.for_call(met, lookups_seen.noted()),
+            )
             hit_started = _perf_counter()
             hit, value, recorded_cost, metadata = self._entries.lookup(key)
             if hit and metadata.get("reference_states"):

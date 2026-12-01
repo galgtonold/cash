@@ -1603,6 +1603,20 @@ def note(states: Mapping[str, str] | None) -> None:
             found.setdefault(key, digest)
 
 
+def noted() -> tuple[str, ...]:
+    """The recipe keys the statement running now has noted so far: what
+    the globals of the code armed before it ran hold (`_note_reads`), and
+    what it found since. A call about to run inside it may read any of
+    them, noted before its own collector opened (`collecting`), so its
+    entry is served only while each holds (`reference_states.for_call`).
+    Empty when no statement is watched; what could not be seen is left to
+    the statement."""
+    watch = _ACTIVE
+    if watch is None or not watch.collectors:
+        return ()
+    return tuple(key for key in list(watch.collectors[0]) if key != UNSEEN)
+
+
 @contextlib.contextmanager
 def collecting() -> Iterator[dict[str, str]]:
     """Within it, a kept call runs: yields the ``{recipe key: digest}`` of
