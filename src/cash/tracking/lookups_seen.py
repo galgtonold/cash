@@ -1580,6 +1580,8 @@ def _on_return(code: types.CodeType, offset: int, retval: Any, _type: type = typ
         # Found by a module's first import: the module's, set up once a
         # process as its registrations are (``process_registries``).
         return None
+    if _returns_to_cash(sys._getframe(1)):
+        return None
     _THREAD.busy = True
     try:
         noted = kind not in _plain and _may_note(kind) and _note_object(retval)
@@ -1601,6 +1603,35 @@ def _all_scalars(value: Any) -> bool:
     if type(value) is dict and not set(map(type, value.values())) <= _SCALARS:
         return False
     return set(map(type, value)) <= _SCALARS
+
+
+#: How many callers `_returns_to_cash` looks through for cash's own code
+#: or the user's.
+_CALLERS_WALKED = 16
+
+
+def _returns_to_cash(frame: types.FrameType) -> bool:
+    """Does the code returning in *frame* hand what it returns to cash's own
+    code, directly or through library code only? Code armed for its returns
+    runs for cash too: ``_GeneratorContextManager.__enter__``, armed once
+    the body ran ``with cm():`` (a CALL event from Python 3.14 on), returns
+    a nested cached call's own run state into cash's wrapper. What cash
+    asks for is not what the body found: noted, it ran past what is read
+    (`_too_big`), and kept the call, and each after it that armed that code
+    (`_RETURNERS`), from being stored. The first caller that is the user's
+    or cash's decides; none within `_CALLERS_WALKED` is taken for the
+    user's, so what is returned is noted."""
+    caller = frame.f_back
+    for _ in range(_CALLERS_WALKED):
+        if caller is None:
+            return False
+        code = caller.f_code
+        if _is_cash(code):
+            return True
+        if _is_users(code):
+            return False
+        caller = caller.f_back
+    return False
 
 
 #: The code of a library's functions seen returning an object that stands

@@ -108,7 +108,10 @@ read it: a cached function served inside the call brings its settings too,
 except one the call had read itself before and then changed around it
 (sklearn's `_fit_context`, which runs a `fit` inside
 `config_context(skip_parameter_validation=True)` and puts it back), which
-is checked on the value the call entered with. A `ContextVar` holding something
+is checked on the value the call entered with. What library code hands
+back to cash itself is not something the body found: a nested cached call
+entered from inside a `with` block runs through the same
+`contextlib` `__enter__` the body did. A `ContextVar` holding something
 other than plain data, an object found by a lookup that cannot be read, or the
 umask where it cannot be read without setting it cannot be compared, and the
 call runs uncached with a

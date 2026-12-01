@@ -688,7 +688,7 @@ a name bound through the namespace, `eval`, `exec` of a computed string and
 
 ### An object found by a lookup cash does not see
 
-<!-- claim: cash/tracking/lookups_seen.py:_note_object @417935ea, cash/tracking/lookups_seen.py:collecting @9163f1c2, cash/tracking/lookups_seen.py:_may_note @d506a15c, cash/tracking/lookups_seen.py:_note_globals @77198b83, cash/tracking/lookups_seen.py:_note_value @9465af19, cash/tracking/lookups_seen.py:_on_call @c61001a7, cash/tracking/lookups_seen.py:_on_start @182191e3, cash/tracking/lookups_seen.py:_on_return @42581e94, cash/tracking/lookups_seen.py:arm @621f5c02 -->
+<!-- claim: cash/tracking/lookups_seen.py:_note_object @417935ea, cash/tracking/lookups_seen.py:collecting @9163f1c2, cash/tracking/lookups_seen.py:_may_note @d506a15c, cash/tracking/lookups_seen.py:_note_globals @77198b83, cash/tracking/lookups_seen.py:_note_value @9465af19, cash/tracking/lookups_seen.py:_on_call @c61001a7, cash/tracking/lookups_seen.py:_on_start @182191e3, cash/tracking/lookups_seen.py:_on_return @214665df, cash/tracking/lookups_seen.py:arm @621f5c02 -->
 A logger pickles by its name, so a statement can find it without any
 variable holding it: `seen = logging.getLogger("app").level`. cash
 checks such an object when a call written in Python returns
@@ -696,7 +696,7 @@ it, or when the statement's code, or a function of yours it calls, reads it
 through a module (an attribute, of the module or of a class or object it
 holds, or an item of a dict, list or tuple held there).
 
-<!-- claim: cash/tracking/lookups_seen.py:_note_within @686b554a, cash/tracking/lookups_seen.py:_looked_through @1c4aa52e, cash/tracking/lookups_seen.py:_pure_data @04355022, cash/tracking/lookups_seen.py:_on_return @42581e94 -->
+<!-- claim: cash/tracking/lookups_seen.py:_note_within @686b554a, cash/tracking/lookups_seen.py:_looked_through @1c4aa52e, cash/tracking/lookups_seen.py:_pure_data @04355022, cash/tracking/lookups_seen.py:_on_return @214665df -->
 A container is looked through at any depth: the items of a dict (its keys
 too), list, tuple or set a module holds (`mod.CFG["a"]["log"].level`), and
 of what a library's function returns (`lib.settings()["log"].level`), and

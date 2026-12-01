@@ -14,6 +14,7 @@ another process.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import warnings
 
@@ -188,6 +189,50 @@ def test_where_lookups_cannot_be_watched_it_is_said(levels, monkeypatch):
         assert cached() == level_now()
         assert cached() == level_now()
     assert sum("KEY-LIBRARY-STATE-UNSEEN" in str(w.message) for w in seen) == 1
+
+
+@contextlib.contextmanager
+def _around():
+    yield logging.getLogger(NAME)
+
+
+def _with_statement(inner, x):
+    with _around():
+        return inner([range(3)] * 100_001) + x
+
+
+def _enter_called(inner, x):
+    held = _around()
+    held.__enter__()
+    try:
+        return inner([range(3)] * 100_001) + x
+    finally:
+        held.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("around", [_with_statement, _enter_called], ids=["with", "enter_called"])
+def test_a_context_manager_around_a_nested_call_keeps_both_cached(levels, around):
+    """A body enters a ``contextlib`` context manager (a ``with`` statement
+    calls ``__enter__`` from Python 3.14 on) and calls another cached
+    function in it, with an argument holding many items. ``__enter__`` is
+    watched for what it returns, and cash's own ``__enter__`` for the
+    nested call runs through the same code: what it hands cash (the call's
+    run state, holding the argument) is not what the body found. Taken for
+    it, it was too big to read, and the outer call and every cached call
+    made after it ran uncached. Both are served the second time, with no
+    warning that something found could not be read."""
+    c = Cash(backend="memory", register_magic=False)
+    inner = c.cache(len)
+    outer = c.cache(lambda x: around(inner, x))
+    after = c.cache(lambda x: x - 1)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        for _ in range(2):
+            assert outer(3) == 100_004
+            assert after(3) == 2
+    assert not [str(w.message) for w in seen if "KEY-LIBRARY-STATE-UNREAD" in str(w.message)]
+    assert outer.cache_info()["hits"] == 1
+    assert after.cache_info()["hits"] == 1
 
 
 SCRIPT = """
