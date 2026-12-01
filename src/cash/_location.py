@@ -235,7 +235,11 @@ def _launch() -> tuple[Path, Path | None]:
     """This process's anchor and per-user tool cache, handed on to its workers.
 
     Recorded in the environment on every resolution, so a pool started
-    afterwards inherits the answer the parent is using now.
+    afterwards inherits the answer the parent is using now; written only
+    when that answer changed. ``os.environ`` is part of the world a watch
+    proves still (`cash.decorator.hit_memo`), and each write of the same
+    answer moved it: a class watch scanned while no default instance
+    existed resolved the settings inside its own scan, and so never held.
     """
     inherited = _parent_launch()
     if inherited is not None:
@@ -246,9 +250,11 @@ def _launch() -> tuple[Path, Path | None]:
         anchor = _own_project_anchor()
         entry_dir = _own_installed_entry_point_cache_dir()
     try:
-        os.environ[LAUNCH_ENV] = json.dumps(
+        value = json.dumps(
             {"pid": os.getpid(), "anchor": str(anchor), "entry": None if entry_dir is None else str(entry_dir)}
         )
+        if os.environ.get(LAUNCH_ENV) != value:
+            os.environ[LAUNCH_ENV] = value
     except (TypeError, ValueError, OSError):  # pragma: no cover - a path that cannot be stored
         pass
     return anchor, entry_dir
