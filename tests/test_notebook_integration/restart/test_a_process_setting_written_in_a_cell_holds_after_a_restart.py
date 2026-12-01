@@ -89,6 +89,35 @@ def test_the_setting_is_made_for_a_reader_run_alone_after_a_restart(nb_runner, k
     assert "MADE True 45" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
 
 
+#: Every statement and call cached however cheap: what a slow machine does
+#: to the cells above, where ``users_atexit()`` crossed the call floor and
+#: was served the count of the run before.
+PIN = "cash.configure(call_cost_floor_seconds=0.0, min_execution_time_to_cache_seconds=0.0)\n"
+
+
+@pytest.mark.parametrize("kind", list(CASES))
+def test_the_setting_is_made_when_every_statement_and_call_is_cached(nb_runner, kind):
+    statement, probe = CASES[kind]
+    cells = [
+        "import cash\n" + PIN + "%cash_on",
+        IMPORTS,
+        statement + "\ndata = list(range(10))",
+        f"total = sum(data)\nprint('MADE', {probe}, total)",
+    ]
+    nb_runner.create_notebook(cells)
+    nb_runner.start_kernel()
+    for _ in range(2):
+        nb_runner.run_all()
+        assert "MADE True 45" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+
+    nb_runner.restart()
+    nb_runner._inject_notebook_path()
+    nb_runner.run_cell(1)
+    nb_runner.run_cell(4)
+
+    assert "MADE True 45" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+
+
 def test_a_filter_set_in_a_cell_turns_a_warning_into_an_error_after_a_restart(nb_runner):
     cells = [
         "import cash\n%cash_on",

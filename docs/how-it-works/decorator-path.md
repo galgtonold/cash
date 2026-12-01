@@ -89,7 +89,9 @@ property of a settings class's metaclass; pandas' options; through a
 `threading.local`, as the calling thread sees it: sklearn's `set_config` and
 `config_context` dict, and a thread that has not set it yet reading as
 sklearn's defaults), the value of a `ContextVar` (NumPy's print options, one of
-yours), NumPy's error handling and `decimal`'s context, and an attribute of a
+yours), NumPy's error handling and `decimal`'s context, what a getter of a
+process setting answers (`sys.getrecursionlimit()`, the count
+`atexit._ncallbacks()` gives), and an attribute of a
 library's class a method of it reads off `self` or `cls` (`Model.scale = 5`
 set by your script before the call): an atom, an enum member or a tuple of
 them (a list, dict or set on a class is left out, most often a cache its

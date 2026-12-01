@@ -17,6 +17,7 @@ checks the call IS served from the fast path; and in a second process.
 
 from __future__ import annotations
 
+import atexit
 import contextvars
 import decimal
 import importlib
@@ -26,6 +27,7 @@ import textwrap
 import time
 import types
 import warnings
+from sys import getrecursionlimit
 
 import pytest
 
@@ -311,6 +313,44 @@ def test_numpy_print_options_and_error_handling(c, path):
     with np.errstate(all="ignore"):
         assert s(3) == shown(3)
         assert d(1) == divided(1)
+
+
+def _atexit_count():
+    return atexit._ncallbacks()
+
+
+def _recursion_limit():
+    return sys.getrecursionlimit() + 1
+
+
+def _recursion_limit_by_name():
+    return getrecursionlimit() - 1
+
+
+def _noop():
+    return None
+
+
+def test_a_process_setting_a_getter_in_c_answers_is_seen(c, path):
+    """``atexit._ncallbacks()`` and ``sys.getrecursionlimit()`` answer with
+    a setting of the process that no chain reaches. A body returning the
+    count of ``atexit`` callbacks was served the count of the call that
+    stored it after another callback was registered (a notebook's
+    ``users_atexit() > BEFORE`` read False where plain Python reads True)."""
+    calls = (_atexit_count, _recursion_limit, _recursion_limit_by_name)
+    saved = sys.getrecursionlimit()
+    try:
+        for plain in calls:
+            cached = c.cache(plain)
+            _settle(cached, plain, path)
+            atexit.register(_noop)
+            sys.setrecursionlimit(sys.getrecursionlimit() + 7)
+            assert cached() == plain(), plain.__name__
+            assert cached() == plain(), plain.__name__
+            assert cached.cache_info()["hits"] > 0, plain.__name__
+    finally:
+        sys.setrecursionlimit(saved)
+        atexit.unregister(_noop)
 
 
 SCRIPT = """

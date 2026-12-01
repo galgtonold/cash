@@ -67,7 +67,10 @@ makes of a set in the order each process hashes it. What is kept:
 ``("s", name, "", fingerprint)``
     state kept in C that no chain reaches: NumPy's error handling
     (``np.errstate``, ``np.seterr``) for a call that reached NumPy,
-    ``decimal``'s context for one that reached ``decimal``.
+    ``decimal``'s context for one that reached ``decimal``; or, by the
+    getter's name, the answer of a getter in C of a process-wide setting
+    the call reached (``atexit._ncallbacks``, ``sys.getrecursionlimit``:
+    `_GETTER_SPECIALS`).
 
 A chain passing a per-thread holder (``threading.local``) reads its
 attribute as the thread reading it sees it, in its per-thread ``__dict__``:
@@ -603,6 +606,41 @@ def _decimal_state() -> str:
 
 
 _SPECIALS = {"numpy": _numpy_state, "decimal": _decimal_state}
+
+#: ``id(getter) -> (getter, its special)``: functions in C that answer with
+#: a process-wide setting a call can change (`process_registries` counts
+#: each as a registry): ``atexit._ncallbacks()``, ``sys.getrecursionlimit()``.
+#: No chain reaches what they read, so a call reaching one keeps its answer
+#: as a special, by the getter's name: a body returning the count of
+#: ``atexit`` callbacks was served the count of the run that stored it, after
+#: a cell had registered another.
+_GETTER_SPECIALS: dict[int, tuple[Any, str]] = {}
+for _module, _name in (
+    ("atexit", "_ncallbacks"),
+    ("sys", "getrecursionlimit"),
+    ("sys", "getswitchinterval"),
+    ("sys", "get_int_max_str_digits"),
+):
+    _getter = getattr(sys.modules.get(_module) or importlib.import_module(_module), _name, None)
+    if _getter is not None:
+        _dotted = f"{_module}.{_name}"
+        _GETTER_SPECIALS[id(_getter)] = (_getter, _dotted)
+        _SPECIALS[_dotted] = lambda getter=_getter: repr(getter())
+del _module, _name, _getter
+
+
+def _getter_special(root: Any, chain: tuple[str, ...]) -> str | None:
+    """The special of the `_GETTER_SPECIALS` getter *chain* reaches from
+    *root*, the object its first name is bound to: the getter itself
+    (``from sys import getrecursionlimit``) or a module's attribute
+    (``atexit._ncallbacks``)."""
+    v = root
+    if issubclass(type(root), types.ModuleType) and len(chain) > 1:
+        v = root.__dict__.get(chain[1], _MISSING)
+    held = _GETTER_SPECIALS.get(id(v))
+    return held[1] if held is not None and held[0] is v else None
+
+
 _SPECIAL_OF = {"numpy": "numpy", "decimal": "decimal", "_decimal": "decimal", "_pydecimal": "decimal"}
 #: The ContextVars whose value is C state a special reads instead.
 _SPECIAL_VARS = {"numpy.ufunc.extobj": "numpy"}
@@ -1033,7 +1071,9 @@ class _Check:
 
     def text(self) -> str:
         if self.kind == "s":
-            return f"{self.module}'s {'error handling' if self.module == 'numpy' else 'context'}"
+            if self.module in _SPECIAL_TOPS:
+                return f"{self.module}'s {'error handling' if self.module == 'numpy' else 'context'}"
+            return f"what {self.module}() answers"
         chain = ".".join(self.names)
         keys = " (the keys it holds)" if self.kind == "w" else ""
         return f"{self.module}.{chain}" + "".join(f"[{key!r}]" for key in self.path) + keys
@@ -1087,6 +1127,9 @@ def _plan(
             continue
         if _SPECIAL_OF.get(_owner(root)):
             specials.add(_SPECIAL_OF[_owner(root)])
+        getter = _getter_special(root, chain)
+        if getter is not None:
+            specials.add(getter)
         try:
             # A per-thread holder's attribute this thread has not set yet
             # is kept: it may be set before the next call, and the plan
