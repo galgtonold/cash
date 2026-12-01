@@ -452,8 +452,9 @@ key (the function's code, its helpers' and cached callees', the globals,
 captures and defaults they read) is remembered per function and reused while
 the same watchers show nothing it reads moved and cash's own state it reads
 (registrations, pins, learned mutations, settings) is unchanged. That holds
-for a function with ignored parameters too, as the segment reads no
-argument; not for one with a `key=` function. A segment
+for a function with ignored parameters or a `key=` function too, as the
+segment reads no argument; the `key=` function runs, and its code and the
+globals it reads are folded, on every call. A segment
 that read the random seed state or an environment variable is not
 remembered. Which installed libraries the call reaches, and their
 versions, are remembered with a segment and served with it, and worked out

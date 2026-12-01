@@ -5,8 +5,10 @@ code, helpers, cached callees, captures, defaults, globals) reads no
 argument; which parameters are ignored is fixed by the decoration and
 folded on every call with the rest of the segment. So ``ignore=`` does not
 keep a function off the memo (nilearn's maskers pass it on every cached
-call). A ``key=`` function still does, and neither takes the fast hit path,
-which finds a call by every argument it was given.
+call), and neither does a ``key=`` function, which runs after the segment
+and is folded with its code and the globals it reads on every call.
+Neither takes the fast hit path, which finds a call by every argument it
+was given.
 
 Each scenario checks the segment IS reused before it moves something, and
 that what is served is what a fresh fold gives: a global or a helper the
@@ -30,6 +32,7 @@ pytestmark = [
 ]
 
 RATE = 2
+SALT = "a"
 
 
 def offset(x):
@@ -44,12 +47,16 @@ def keyed_by(x, verbose=0):
     return x * RATE
 
 
+def salted(x, verbose=0):
+    return f"{x}{SALT}"
+
+
 @pytest.fixture(autouse=True)
 def _put_back():
-    global RATE
-    saved = (RATE, offset.__code__)
+    global RATE, SALT
+    saved = (RATE, SALT, offset.__code__)
     yield
-    RATE, offset.__code__ = saved
+    RATE, SALT, offset.__code__ = saved
 
 
 @pytest.fixture(params=["honest", "sabotaged"])
@@ -137,10 +144,36 @@ def test_a_helper_edited_misses(c):
     assert f.cache_info()["misses"] == misses + 1
 
 
-def test_a_key_function_keeps_the_function_off_the_memo(c):
+def test_a_key_function_keeps_the_segment_served(c):
     f = c.cache(keyed_by, key=lambda x, verbose=0: x)
-    for _ in range(4):
-        f(3)
-    spec = _spec(c, f)
-    assert spec.state_memo is False
-    assert spec.hit_memo is None
+    _warm(c, f, 3)
+    hits, reused = f.cache_info()["hits"], state_memo.STATS["reused"]
+    assert f(3, verbose=4) == 6
+    assert f.cache_info()["hits"] == hits + 1
+    assert state_memo.STATS["reused"] > reused
+    assert _spec(c, f).hit_memo is None  # the fast hit path stays off for key=
+
+
+def test_a_global_the_key_function_reads_rebound_misses(c):
+    global SALT
+    f = c.cache(keyed_by, key=salted)
+    old = c._keys._code_state_now(_spec(c, f), [], note=True)
+    _warm(c, f, 3)
+    SALT = "b"
+    got, fresh = _state(c, f)
+    assert fresh != old, "the change did not move the segment: the scenario proves nothing"
+    assert got == fresh
+    misses = f.cache_info()["misses"]
+    f(3)
+    assert f.cache_info()["misses"] == misses + 1
+
+
+def test_a_global_the_function_reads_rebound_under_a_key_function_misses(c):
+    global RATE
+    f = c.cache(keyed_by, key=lambda x, verbose=0: x)
+    old = _warm(c, f, 3)
+    RATE = 5
+    got, fresh = _state(c, f)
+    assert fresh != old
+    assert got == fresh
+    assert f(3) == 15

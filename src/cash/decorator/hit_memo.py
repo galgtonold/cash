@@ -2647,17 +2647,19 @@ def plain_spec(spec: CachedFunction) -> bool:
 
 
 def state_spec(spec: CachedFunction) -> bool:
-    """Can *spec*'s state segment be remembered (`state_memo`)? ``ignore=``
-    alone does not stop it: the remembered part (`KeyBuilder._code_state_pre`)
-    reads no argument, only which parameters are ignored, which the
-    decoration fixes, and the ignored list is folded on every call with the
-    rest (`KeyBuilder._code_state_post`). A ``key=`` function does."""
+    """Can *spec*'s state segment be remembered (`state_memo`)? Neither
+    ``ignore=`` nor ``key=`` stops it: the remembered part
+    (`KeyBuilder._code_state_pre`) reads no argument and does not run the
+    key function. It reads only which parameters are left out of the key
+    (the ignored ones, or every one under ``key=``), which the decoration
+    fixes. The ignored list, and the key function with its code, captures
+    and the globals it reads, are folded on every call with the rest
+    (`KeyBuilder._code_state_post`), and the key function runs on every
+    call after the segment is built."""
     import inspect
 
-    arg_key = spec.arg_key
     return not (
         inspect.iscoroutinefunction(spec.func)
-        or (arg_key is not None and arg_key.key_fn is not None)
         or spec.dynamic_depends_on
         or spec.declared_files
         or spec.seed_params
