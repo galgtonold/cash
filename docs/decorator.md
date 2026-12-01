@@ -1260,10 +1260,11 @@ print(double.cache_info())
 warnings filter hid them. The counters belong to the wrapper, so they start at
 zero in each process.
 
-<!-- claim: cash/core.py:Cash._decorated_before @6fe6cd52 -->
+<!-- claim: cash/core.py:Cash._decorated_before @796e4892 -->
 Decorating the same function again with the same parameters, as a library
 that caches through a factory does (`cash.cache(func)(*args)` on every
-call), returns the wrapper made the first time, with its counters. Other
+call), returns the wrapper made the first time, with its counters; so does
+a method read again from the same instance (`cash.cache(self.fit)`). Other
 parameters, or a function whose code changed, get a new wrapper.
 
 <!-- claim: cash/decorator/explain.py:Explainer.explain @832d249b, cash/decorator/explain.py:Explainer._absent_entry @28c80c9d, cash/decorator/explain.py:callee_to_pass_in @eadc3715 -->

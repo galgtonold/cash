@@ -102,3 +102,56 @@ def test_an_instance_another_cached_function_depends_on_registers(c):
     gen = state_memo.GEN[0]
     assert c.cache(Adder(1))(5) == 6
     assert state_memo.GEN[0] != gen
+
+
+class Estimator:
+    def __init__(self, k):
+        self.k = k
+
+    def fit(self, x):
+        RUNS["n"] += 1
+        return x * self.k
+
+
+class Wider(Estimator):
+    pass
+
+
+def test_a_method_read_again_from_its_instance_is_the_same_decoration(c):
+    """``cache(est.fit)`` on each call (nilearn's ``CacheMixin._cache``): a
+    new method object, bound to the same function and instance."""
+    est = Estimator(2)
+    wrapper = c.cache(est.fit)
+    assert c.cache(est.fit) is wrapper
+    assert c.cache(Estimator(2).fit) is not wrapper
+
+
+def test_a_method_of_a_new_instance_each_call_moves_no_epoch(c):
+    for _ in range(3):
+        assert c.cache(Estimator(2).fit)(5) == 10
+        assert c.cache(Wider(2).fit)(5) == 10
+    before = _epochs()
+    for est in (Estimator(2), Wider(2), Estimator(2)):
+        assert c.cache(est.fit)(5) == 10
+    assert _epochs() == before
+
+
+def test_each_bound_instance_is_still_keyed_by_what_it_holds(c):
+    assert c.cache(Estimator(2).fit)(5) == 10
+    runs = RUNS["n"]
+    assert c.cache(Estimator(3).fit)(5) == 15
+    assert RUNS["n"] == runs + 1  # not served from the first instance's entry
+    assert c.cache(Estimator(2).fit)(5) == 10
+    assert c.cache(Estimator(3).fit)(5) == 15
+    assert RUNS["n"] == runs + 1
+
+
+class Maker:
+    @classmethod
+    def make(cls, x):
+        return x
+
+
+def test_a_method_bound_to_a_class_still_registers(c):
+    c.cache(Maker.make)(1)
+    assert c._other_instance_before(Maker.make, ([],) + (None,) * 12) is None

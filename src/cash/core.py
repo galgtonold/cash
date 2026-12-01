@@ -236,6 +236,18 @@ _NOT_INSTANCES = (
 _HEAPTYPE = 1 << 9
 
 
+def _same_bound_method(a: Any, b: Any) -> bool:
+    """Are *a* and *b* the same function bound to the same object: two reads
+    of ``obj.method``, each a new method object, that call the same code on
+    the same instance."""
+    return (
+        type(a) is types.MethodType
+        and type(b) is types.MethodType
+        and a.__func__ is b.__func__
+        and a.__self__ is b.__self__
+    )
+
+
 def _same_options(a: Any, b: Any) -> bool:
     """Are two ``cache(...)`` options the same: the very objects, or equal
     plain values (numbers, strings, lists of them)?"""
@@ -824,7 +836,8 @@ class Cash:
 
         Libraries that cache through a factory (``cache(func)(args)``, the
         joblib ``Memory.cache`` shape) decorate the same function on every
-        call. Registered anew each time, it re-ran the decoration's checks
+        call; a method, read anew from its instance each time, is a new
+        object bound to the same function and instance (`_same_bound_method`). Registered anew each time, it re-ran the decoration's checks
         and, being "a new function", dropped every remembered fast hit in
         the process: a cheap call cost milliseconds.
         """
@@ -839,7 +852,7 @@ class Cash:
         wrapper = ref()
         if (
             wrapper is None
-            or cf.func is not func
+            or not (cf.func is func or _same_bound_method(cf.func, func))
             or self._registry.cached.get(name) is not cf
             or not _same_options(before, options)
             or callable_identity(func) != self.source_hashes.get(name)
@@ -858,17 +871,20 @@ class Cash:
         moved everything a remembered state segment or fast hit reads: every
         call threw away what every cached function had remembered.
 
-        Only a callable instance of a class qualifies, never a function, a
-        method, a class or a partial: two of those under one name can call
-        different code. And only while no other cached function depends on
+        Only a callable instance of a class qualifies, or a method bound to
+        another instance (``cache(self._fit)`` on each new estimator, as
+        nilearn's ``CacheMixin._cache`` does): the very function the earlier
+        one was bound to, whose instance is keyed as the bound ``self``. Never
+        a function, a class, a partial or a method bound to a class: two of
+        those under one name can call different code. And only while no other cached function depends on
         it (an edge of the graph, or a memo that reads its state): what a
         remembered segment or fast hit reads of a registration is read
         through those. The new instance's own key is built from its own
         `CachedFunction`, with a memo of its own.
         """
+        bound = type(func) is types.MethodType and not isinstance(func.__self__, type)
         if (
-            isinstance(func, _NOT_INSTANCES)
-            or not (class_flags(type(func)) & _HEAPTYPE)
+            not (bound or (not isinstance(func, _NOT_INSTANCES) and class_flags(type(func)) & _HEAPTYPE))
             or options[0]
             or options[1] is not None
             or options[2] is not None
@@ -886,6 +902,7 @@ class Cash:
         cf, before, _ref = held
         if (
             type(cf.func) is not type(func)
+            or (bound and cf.func.__func__ is not func.__func__)
             or self._registry.cached.get(name) is not cf
             or self._registry.graph.has_dependents(name)
             or hit_memo.read_by_others(cf.hit_state)

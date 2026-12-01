@@ -1668,6 +1668,26 @@ def _type_held_digest(module: str, name: str, qualname: str, attr: str) -> str |
     return None
 
 
+#: ``Py_TPFLAGS_IMMUTABLETYPE``: a type whose attributes cannot be set.
+_IMMUTABLE_TYPE = 1 << 8
+
+#: The interpreter's own types that no name in `builtins` holds (``method``,
+#: ``function``, ``NoneType``), by qualified name: the `types` module names
+#: them, and nothing renames or edits one.
+_UNNAMED_BUILTINS: dict[str, type] = {
+    t.__qualname__: t
+    for t in vars(types).values()
+    if isinstance(t, type) and t.__module__ == "builtins" and t.__flags__ & _IMMUTABLE_TYPE
+}
+
+
+def _fixed_builtin(cls: Any) -> bool:
+    """Is *cls* one of the interpreter's own types, whose attributes no code
+    can set (``str``, ``method``): what a name finds on it is the same in
+    every process of this Python."""
+    return isinstance(cls, type) and class_module(cls) == "builtins" and bool(cls.__flags__ & _IMMUTABLE_TYPE)
+
+
 def _find(module: str, qualname: str) -> Any:
     """The object *qualname* names in *module* now, or None."""
     from ..tracking.trace_items import inspect_getattr
@@ -1677,6 +1697,8 @@ def _find(module: str, qualname: str) -> Any:
         return None
     parts = qualname.split(".")
     obj = ns.get(parts[0])
+    if obj is None and module == "builtins" and len(parts) == 1:
+        obj = _UNNAMED_BUILTINS.get(qualname)
     for part in parts[1:]:
         try:
             obj = inspect_getattr(obj, part)
@@ -1770,6 +1792,10 @@ def _lookup_digest(module: str, qualname: str, name: str) -> str | None:
         if not isinstance(target, type):
             return None
         if name == "*":
+            if _fixed_builtin(target):
+                # Nothing can set an attribute on it: any name finds what
+                # this Python's build of the type defines.
+                return f"builtin:{sys.version}:{qualname}"
             return _classes_digest(target) if _user_class(target) else None
         try:
             found = inspect_getattr(target, name)
@@ -2123,6 +2149,8 @@ class _Build:
             return
         if self._class_held(code):
             return
+        if is_pseudo_filename(code.co_filename):
+            raise _Generated(f"it ran {module}.{qn}, which no name of {module} holds")
         raise _Unnamed(f"it ran {module}.{qn}, which no name of {module} holds")
 
     def _class_held(self, code: types.CodeType) -> bool:
@@ -2202,7 +2230,7 @@ class _Build:
             module, qualname = class_module(cls), class_qualname(cls)
             if "<locals>" in qualname or _find(module, qualname) is not cls:
                 raise _Untraceable(f"it looks up a name on {qualname}, a class no name holds")
-            if name is None and not _user_class(cls):
+            if name is None and not (_user_class(cls) or _fixed_builtin(cls)):
                 raise _Untraceable(f"it looks up a computed name on a {qualname}, a library class")
         key = name if name is not None else "*"
         self.add(
@@ -2226,6 +2254,15 @@ _NARROW = "n:"
 class _Unnamed(_Untraceable):
     """Code ran that no name holds, so no item can find it again: the
     trace leaves it out unless the call needs its trace (`_Build`)."""
+
+
+class _Generated(_Unnamed):
+    """`_Unnamed` code compiled from a string while the call ran (numba's
+    compiler runs a ``closure`` it builds with ``exec`` in the jitted
+    function's module, once per compile): a later call may not build it
+    again, so the refusal keeps no verdict (`NoNameHolds`). Kept, it ran
+    NiMARE's ``_fit`` uncached in every later process, whose compiled code
+    numba loaded from its own cache."""
 
 
 class NoNameHolds(str):
@@ -2823,6 +2860,8 @@ def build(
         if why is not None:
             return None, why
         return items, ""
+    except _Generated as e:
+        return None, str(e)
     except _Unnamed as e:
         return None, NoNameHolds(str(e))
     except _Untraceable as e:

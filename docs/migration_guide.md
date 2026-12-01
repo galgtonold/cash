@@ -70,7 +70,7 @@ def transform(data, verbose=False):
 joblib hashes the decorated function's own source. cash also follows the
 helpers it calls (`clean` here) and the files it reads.
 
-<!-- claim: cash/core.py:Cash._decorated_before @6fe6cd52 -->
+<!-- claim: cash/core.py:Cash._decorated_before @796e4892 -->
 | `joblib.Memory` | cash |
 |---|---|
 | `Memory("joblib-cache")` | `.cash` at your project root by default. Choose another with `CASH_CACHE_DIR` or `Cash(cache_dir=...)`; see [Cache folder](decorator.md#cache-folder) |

@@ -225,3 +225,25 @@ def test_a_class_defined_anew_lets_the_remembered_one_go(tmp_path):
     gc.collect()
     assert olds[0]() is None
     assert Base.__subclasses__() == [ns["Step"]]
+
+
+def test_a_class_met_in_one_key_build_is_not_watched(tmp_path, mod):
+    """A watch costs several folds and serves only a later build: a class
+    met by one call of a process (a script run once, an estimator fitted
+    once) is folded as without the memo, and watched from the second build
+    that meets it."""
+    c = Cash(cache_dir=str(tmp_path / ".cash"), register_magic=False)
+
+    @c.cache
+    def apply(sampler, x):
+        return sampler.run(x)
+
+    s = mod.Sampler(1)
+    proofs = lambda: [p for p in map(class_memo._proofs.peek, class_memo._proofs.keys()) if p.cls is mod.Sampler]
+    first = apply(s, 10)
+    assert proofs() and all(p.stamp == 0 for p in proofs()), "watched on the first build that met it"
+    apply(s, 10)
+    assert any(p.stamp for p in proofs()), "not watched on the second build"
+    before = class_memo.STATS["served"]
+    assert apply(s, 10) == first
+    assert class_memo.STATS["served"] > before
