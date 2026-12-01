@@ -2051,7 +2051,7 @@ nothing between calls and the cached function did not call it this time.
 after this process imported it, or the import loaded bytecode compiled from an
 earlier save of it. The process runs the old code.
 
-<!-- claim: cash/decorator/function_identity.py:OwnSourcePins.pin_own_source @e8151097 -->
+<!-- claim: cash/decorator/function_identity.py:OwnSourcePins.pin_own_source @58ac0174 -->
 **Why it matters.** cash keys that code by what is actually running, so
 results in this process are correct, and they are not reused after a restart
 on the new code.

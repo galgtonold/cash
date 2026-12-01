@@ -8,6 +8,8 @@ import dataclasses
 import functools
 import inspect
 import os
+import sys
+import types
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -104,7 +106,7 @@ class Wrappers:
 
     def wrap(self, cf: CachedFunction) -> Callable:
         """The function ``@cash.cache`` returns for *cf*."""
-        stats_wrapper = self._with_stats(cf, self.caching_wrapper(cf))
+        stats_wrapper = _with_defaults_of(cf.func, self._with_stats(cf, self.caching_wrapper(cf)))
         self._attach_api(cf, stats_wrapper)
         return stats_wrapper
 
@@ -302,20 +304,12 @@ class Wrappers:
         stats_wrapper.cache_clear = self._cache_clear(cf)
         stats_wrapper.explain = self._explain(cf)
         stats_wrapper.__wrapped__ = func
-        # `functools.wraps` copies no defaults, so the wrapper's own were
-        # None, while `inspect.signature` (which follows `__wrapped__`)
-        # reports *func*'s. A decorator over this one that copies the
-        # defaults off what it wraps (networkx's `_dispatchable`) built a
-        # function that required every argument. The wrapper takes
-        # ``*args, **kwargs`` only, so these change nothing about its call.
-        # Set only when there are some: any function's defaults set moves
-        # the world epoch (`hit_memo`), and a library that decorates a new
-        # callable object on every call (nilearn's ``_ExtractionFunctor``)
-        # threw away every remembered state segment twice a call.
-        for attr in ("__defaults__", "__kwdefaults__"):
-            held = getattr(func, attr, None)
-            if held is not None:
-                setattr(stats_wrapper, attr, held)
+        # The defaults of *func* it was made with (`_with_defaults_of`); on
+        # a Python that cannot make a function with keyword-only defaults,
+        # those are set here.
+        held = getattr(func, "__kwdefaults__", None)
+        if held is not None and stats_wrapper.__kwdefaults__ is not held:
+            stats_wrapper.__kwdefaults__ = held
         # Marker so the purity analyzer treats a call to this wrapper as a
         # dependency-graph edge rather than recursing into cash's own wrapper
         # machinery. functools.wraps copies __module__, which would
@@ -410,3 +404,42 @@ class Wrappers:
             return dataclasses.replace(explanation, cache_dir=_backend_cache_dir(self._backend_slot.backend))
 
         return explain
+
+
+#: Can a function be made with its keyword-only defaults (Python 3.13+)?
+_MAKES_KWDEFAULTS = sys.version_info >= (3, 13)
+
+
+def _with_defaults_of(func: Callable, wrapper: Callable) -> Callable:
+    """*wrapper* made again with *func*'s defaults, or *wrapper* itself
+    when *func* has none.
+
+    `functools.wraps` copies no defaults, so the wrapper's own were None,
+    while `inspect.signature` (which follows ``__wrapped__``) reports
+    *func*'s. A decorator over this one that copies the defaults off what it
+    wraps (networkx's ``_dispatchable``) built a function that required
+    every argument. The wrapper takes ``*args, **kwargs`` only, so they
+    change nothing about its call.
+
+    Made with them rather than given them after: setting any function's
+    defaults moves the C extension's world epoch, which every remembered
+    hit, state segment and class watch checks. Decorating a function with
+    defaults for the first time (NiMARE's kernel ``_transform``, wrapped
+    inside the first fit) threw all of them away, a dozen class watches of
+    its ``Dataset`` included. A function being made tells no watcher."""
+    defaults = getattr(func, "__defaults__", None)
+    kwdefaults = getattr(func, "__kwdefaults__", None) if _MAKES_KWDEFAULTS else None
+    if defaults is None and kwdefaults is None:
+        return wrapper
+    extra = (kwdefaults,) if kwdefaults is not None else ()
+    made = types.FunctionType(
+        wrapper.__code__, wrapper.__globals__, wrapper.__name__, defaults, wrapper.__closure__, *extra
+    )
+    made.__qualname__ = wrapper.__qualname__
+    made.__module__ = wrapper.__module__
+    made.__doc__ = wrapper.__doc__
+    made.__annotations__ = wrapper.__annotations__
+    if hasattr(wrapper, "__type_params__"):
+        made.__type_params__ = wrapper.__type_params__
+    made.__dict__.update(wrapper.__dict__)
+    return made

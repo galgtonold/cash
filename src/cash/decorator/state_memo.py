@@ -87,7 +87,7 @@ from .._user_attrs import plain_getattr
 from ..code_swaps import FOLDED_CODE, FoldedCode
 from ..dependency_state import OUTSIDE_READS_FOLDED, STATE_LEDGER
 from ..effects import ENVIRONMENT_FOLDED, ENVIRONMENT_READS, ENVIRONMENT_READS_FOLDED, environment_value_now
-from . import hit_memo, main_rebinding, walk_scope
+from . import hit_memo, main_rebinding, registry_reads, walk_scope
 from .call_state import CAPTURE_WATCH, CARRIER_LOOKUPS, HELD_BY_NAME, REACHED_TTLS
 from .class_data import CLASSES_FOLDED
 from .global_values import KEY_BUILD_DIGESTS
@@ -102,13 +102,16 @@ if TYPE_CHECKING:
 __all__ = [
     "ENABLED",
     "GEN",
+    "UNSCOPED",
     "GenerationDict",
+    "NotedDict",
     "VERIFY",
     "StateMemoMismatch",
     "folded_outside_world",
     "fresh_context",
     "memo_for",
     "moved",
+    "moved_registry",
     "status",
 ]
 
@@ -138,6 +141,10 @@ _moved_only_in = getattr(_cw, "core_moved_only_in", None) if ENABLED else None
 #: The generation of cash's own state that a state segment reads. Moved by
 #: `moved`, never on a plain call.
 GEN = [0]
+#: The moves of `GEN` that were not the registry's alone (`moved` rather
+#: than `moved_registry`): what a fold that read nothing of the registry
+#: (`registry_reads`) checks.
+UNSCOPED = [0]
 
 #: Folds whose output does not come from the world alone (a random stream's
 #: epoch, an environment variable, a data source token): counted by
@@ -161,51 +168,98 @@ def moved() -> None:
     registration, an analysis, a learned mutation or draw, a pin, a
     setting, a clear): nothing remembered before is served again."""
     GEN[0] += 1
+    UNSCOPED[0] += 1
 
 
-class GenerationDict(dict):
-    """A dict of cash's own state that a state segment reads (the
-    registry's source hashes, functions, data sources, reports): any write
-    to it, through the registry or straight into it, is a `moved`. Reads
-    are a plain dict's."""
+def moved_registry() -> None:
+    """`moved`, for a change to the registry of cached functions alone (a
+    registration, an analysis, a pin): what read nothing of it
+    (`registry_reads`) still stands."""
+    GEN[0] += 1
+
+
+class NotedDict(dict):
+    """A dict of the registry whose every read is noted for the fold
+    running (`registry_reads`). Writes are a plain dict's."""
+
+    __slots__ = ()
+
+    def __getitem__(self, key):
+        registry_reads.note()
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        registry_reads.note()
+        return super().get(key, default)
+
+    def __contains__(self, key) -> bool:
+        registry_reads.note()
+        return super().__contains__(key)
+
+    def __iter__(self):
+        registry_reads.note()
+        return super().__iter__()
+
+    def __len__(self) -> int:
+        registry_reads.note()
+        return super().__len__()
+
+    def keys(self):
+        registry_reads.note()
+        return super().keys()
+
+    def values(self):
+        registry_reads.note()
+        return super().values()
+
+    def items(self):
+        registry_reads.note()
+        return super().items()
+
+
+class GenerationDict(NotedDict):
+    """A dict of the registry that a state segment reads (its source
+    hashes, functions, data sources, reports): any write to it, through the
+    registry or straight into it, is a `moved_registry`, and any read is
+    noted for the fold running (`registry_reads`)."""
 
     __slots__ = ()
 
     def __setitem__(self, key, value) -> None:
         super().__setitem__(key, value)
-        moved()
+        moved_registry()
 
     def __delitem__(self, key) -> None:
         super().__delitem__(key)
-        moved()
+        moved_registry()
 
     def __ior__(self, other):
         result = super().__ior__(other)
-        moved()
+        moved_registry()
         return result
 
     def update(self, *args, **kwargs) -> None:
         super().update(*args, **kwargs)
-        moved()
+        moved_registry()
 
     def setdefault(self, key, default=None):
         result = super().setdefault(key, default)
-        moved()
+        moved_registry()
         return result
 
     def pop(self, *args):
         result = super().pop(*args)
-        moved()
+        moved_registry()
         return result
 
     def popitem(self):
         result = super().popitem()
-        moved()
+        moved_registry()
         return result
 
     def clear(self) -> None:
         super().clear()
-        moved()
+        moved_registry()
 
 
 def folded_outside_world() -> None:

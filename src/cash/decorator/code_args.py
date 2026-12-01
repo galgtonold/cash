@@ -1055,7 +1055,9 @@ class CodeArgs:
             or not walk_scope.walk_is_idle()
         ):
             return self._user_carrier_parts_now(carrier, func_name, param, owner_code, env)
-        proof = class_memo.proof_for(carrier, "carrier", lambda: self._carrier_reports(carrier), callees_ok=True)
+        proof = class_memo.proof_for(
+            carrier, class_memo.WIDEST, lambda: self._carrier_reports(carrier), callees_ok=True
+        )
         if proof is None:
             return self._user_carrier_parts_now(carrier, func_name, param, owner_code, env)
         # The classes of module data are folded by their surface or in full
@@ -1079,7 +1081,9 @@ class CodeArgs:
             # class's watch does not cover.
             class_memo.give_up(proof)
         elif cap is not None:
-            self._carrier_memo.put(key, proof, (owner_code, cap, tuple(parts), frozenset(own_env)))
+            self._carrier_memo.put(
+                key, proof, (owner_code, cap, tuple(parts), frozenset(own_env)), reads_registry=cap.reads_registry
+            )
         return parts
 
     def _carrier_surface_hash(self, carrier: Any) -> str | None:
@@ -1098,7 +1102,10 @@ class CodeArgs:
             or not walk_scope.walk_is_idle()
         ):
             return self._code.code_surface_hash(carrier)
-        proof = class_memo.proof_for(carrier, "surface", callees_ok=True)
+        # A user class's carrier parts are folded next under the wider watch
+        # (`_user_carrier_parts`): one scan of the class serves both.
+        widest = (lambda: self._carrier_reports(carrier)) if is_user_code_carrier(carrier) else None
+        proof = class_memo.proof_for(carrier, "surface", callees_ok=True, widest_reports=widest)
         if proof is None:
             return self._code.code_surface_hash(carrier)
         key = (id(carrier), bool(_EXPLAINING.get()), walk_scope.building_now(), held_by_name())
@@ -1116,9 +1123,9 @@ class CodeArgs:
             return entry[1]
         cap, digest = class_memo.captured(lambda: self._code.code_surface_hash(carrier))
         if cap is not None and proof.reaches_cached and cap.callee_states:
-            class_memo.give_up(proof)
+            class_memo.give_up(proof, "surface")
         elif cap is not None:
-            self._surface_memo.put(key, proof, (cap, digest))
+            self._surface_memo.put(key, proof, (cap, digest), reads_registry=cap.reads_registry)
         return digest
 
     def _held_class_carrier_parts(

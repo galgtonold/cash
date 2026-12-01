@@ -463,8 +463,9 @@ class RngWatch:
         except Exception:  # noqa: BLE001 - a marker miss must never break a call
             modules = set()
         if cf is not None:
+            # On the registry's record of the function: read only through it.
             cf.rng_modules = modules
-            state_memo.moved()
+            state_memo.moved_registry()
         return modules
 
     def _store_rng_draw_marker(self, func_name: str, modules: set[str]) -> None:
@@ -553,7 +554,7 @@ class RngWatch:
         newly = bool(drew - known)
         if newly:
             known.update(drew)
-            state_memo.moved()
+            state_memo.moved_registry()
             self._store_rng_draw_marker(func_name, known)
         if not newly:
             return False

@@ -17,9 +17,12 @@ proof the state memo uses (`state_memo`): the class is watched once
 methods, the globals, modules and classes that code names, and the helpers
 the analyses of its methods resolved, transitively. Data no watcher sees is
 read whole again on every check (`hit_memo.ContentProbe`). A result is
-served while the C extension's world epoch and cash's own generation
-(`state_memo.GEN`) are what they were when it was computed, and every cell,
-class tag and probe of the watch still holds. Anything else -- a class whose
+served while the C extension's world epoch and cash's own generation are
+what they were when it was computed, and every cell, class tag and probe of
+the watch still holds. The generation is `state_memo.GEN` for a scan or a
+fold that read cash's registry of cached functions, and
+`state_memo.UNSCOPED`, which a registration does not move, for one that read
+none of it (`registry_reads`). Anything else -- a class whose
 world holds what can be neither watched nor read whole -- is folded every
 time, as before. A class whose world reaches a cached function is watched
 for the code arguments carry (`CodeArgs`), and a fold of it remembered only
@@ -51,7 +54,7 @@ from typing import Any
 from .. import _native, _verify, _weak
 from .._memo import LruMemo
 from .._type_memo import class_module, class_qualname
-from . import hit_memo, main_rebinding, state_memo
+from . import hit_memo, main_rebinding, registry_reads, state_memo
 
 __all__ = [
     "CALLEE_STATES_BUILT",
@@ -60,8 +63,10 @@ __all__ = [
     "MISS",
     "STATS",
     "VERIFY",
+    "WIDEST",
     "ClassMemo",
     "ClassMemoMismatch",
+    "folding",
     "give_up",
     "proof_for",
     "status",
@@ -120,10 +125,12 @@ class _Proof:
         "met",
         "outside",
         "reaches_cached",
+        "reads_registry",
         "served",
         "skipped",
         "stamp",
         "tags",
+        "unshared",
         "world",
     )
 
@@ -134,6 +141,10 @@ class _Proof:
         #: function's state (`Capture.callee_states`).
         self.callees_ok = callees_ok
         self.reaches_cached = False
+        #: Did the scan read cash's registry (`registry_reads`): the watch
+        #: then stands only while `state_memo.GEN` does, else while
+        #: `state_memo.UNSCOPED` does.
+        self.reads_registry = True
         self.world = -1
         self.gen = -1
         self.stamp = 0
@@ -151,13 +162,16 @@ class _Proof:
         #: Rounds of checks (key builds) that met the class before its
         #: first scan (`due`).
         self.met = 0
+        #: Its purpose's fold gave up under the class's widest watch
+        #: (`give_up`): not served by that watch while it backs off.
+        self.unshared = False
 
     @property
     def cls(self) -> type | None:
         return self._cls()
 
     def holds(self) -> bool:
-        if self.world < 0 or self.gen != state_memo.GEN[0]:
+        if self.world < 0 or self.gen != (state_memo.GEN if self.reads_registry else state_memo.UNSCOPED)[0]:
             return False
         world = _cw.world_epoch()
         if self.world != world and not (self.outside and _moved_only_in(self.world, self.outside)):
@@ -212,18 +226,21 @@ class _Proof:
         _STAMP[0] += 1
         self.stamp = _STAMP[0]
         STATS["scans"] += 1
-        gen = state_memo.GEN[0]
+        gen, unscoped = state_memo.GEN[0], state_memo.UNSCOPED[0]
         try:
-            found = reports()
+            found, read = registry_reads.reading(reports)
             world = _cw.world_epoch()
             cls = self.cls
             if cls is None:
                 return False
             reached: list = []
             watched: set[int] = set()
-            cells, tags, self.family = main_rebinding.watching(
-                watched, lambda: hit_memo.watch_class(cls, found, reached if self.callees_ok else None)
+            (cells, tags, self.family), read_watch = registry_reads.reading(
+                lambda: main_rebinding.watching(
+                    watched, lambda: hit_memo.watch_class(cls, found, reached if self.callees_ok else None)
+                )
             )
+            self.reads_registry = read or read_watch
             self.reaches_cached = bool(reached)
             self.cells, self.tags = _weakened(cells), _weakened(tags)
             self.outside = _outside_namespaces(cls, found, cells, tags, watched)
@@ -234,11 +251,15 @@ class _Proof:
         # What moved during the scan is not proven: scanned again next time.
         if _cw.world_epoch() != world or state_memo.GEN[0] != gen:
             return False
-        self.world, self.gen = world, gen
+        self.world, self.gen = world, (gen if self.reads_registry else unscoped)
         return True
 
 
 _proofs: LruMemo[tuple, _Proof] = LruMemo(_PROOFS)
+#: The purpose whose watch is the widest: the class and the helpers its
+#: methods' analyses resolved (`CodeArgs._user_carrier_parts`). A watch for
+#: another purpose of the same class is served by it while it holds.
+WIDEST = "carrier"
 
 #: `cwatch.world_moved_only_in`, or None with an extension without it.
 _moved_only_in = getattr(_cw, "world_moved_only_in", None)
@@ -285,7 +306,13 @@ def _strong(flat: tuple) -> tuple | None:
     return tuple(out)
 
 
-def proof_for(cls: type, purpose: str, reports: Callable[[], Any] = tuple, callees_ok: bool = False) -> _Proof | None:
+def proof_for(
+    cls: type,
+    purpose: str,
+    reports: Callable[[], Any] = tuple,
+    callees_ok: bool = False,
+    widest_reports: Callable[[], Any] | None = None,
+) -> _Proof | None:
     """The watch of *cls*'s world, holding now, or None when there is none
     to be had. *reports* gives the analyses whose helpers the watch covers
     too; *purpose* tells watches with different reports apart.
@@ -295,9 +322,26 @@ def proof_for(cls: type, purpose: str, reports: Callable[[], Any] = tuple, calle
     for no cached function's state, and gives up on the class otherwise
     (`give_up`). A cached function's state is its whole world, globals and
     callees included, which this watch does not cover; its wrapper and the
-    code it wraps, which a fold reads by name, the watch does."""
+    code it wraps, which a fold reads by name, the watch does.
+
+    *widest_reports*: the reports of the class's widest watch (`WIDEST`),
+    taken for *purpose* when none holds yet, where the caller folds that
+    purpose of the class next too: one scan serves both."""
     if not ENABLED or type(cls) not in (type, abc.ABCMeta):
         return None
+    if purpose != WIDEST:
+        # The watch of the class with its methods' analyses watches all
+        # this one would and more (`hit_memo.watch_class`): while it holds,
+        # so does this one, and the class is not scanned once per purpose.
+        # Not one that met a cached function, for a purpose that may not.
+        own = _proofs.get((id(cls), purpose))
+        backing_off = own is not None and own.cls is cls and own.unshared and own.skipped < own.backoff
+        if not backing_off:
+            wider = _proofs.get((id(cls), WIDEST))
+            if wider is None or wider.cls is not cls or not wider.holds():
+                wider = None if widest_reports is None else proof_for(cls, WIDEST, widest_reports, callees_ok)
+            if wider is not None and (callees_ok or not wider.reaches_cached):
+                return wider
     key = (id(cls), purpose)
     proof = _proofs.get(key)
     if proof is None or proof.cls is not cls:
@@ -310,10 +354,18 @@ def proof_for(cls: type, purpose: str, reports: Callable[[], Any] = tuple, calle
     return proof if proof.scan(reports) and proof.holds() else None
 
 
-def give_up(proof: _Proof) -> None:
-    """*proof*'s class folds to what cannot be remembered under it (a
-    cached function's state): folded every time, scanned again only after
-    the longest back-off."""
+def give_up(proof: _Proof, purpose: str = WIDEST) -> None:
+    """*proof*'s class folds, for *purpose*, to what cannot be remembered
+    under it (a cached function's state): folded every time, scanned again
+    only after the longest back-off. When *proof* is the class's widest
+    watch, serving another purpose (`proof_for`), the watch stands for its
+    own purpose; that purpose's own watch backs off instead."""
+    cls = proof.cls
+    if purpose != WIDEST and cls is not None and _proofs.get((id(cls), WIDEST)) is proof:
+        own = _Proof(cls, proof.callees_ok)
+        own.unshared = True
+        _proofs[(id(cls), purpose)] = own
+        proof = own
     STATS["refused"] += 1
     proof.world = -1
     proof.skipped = 0
@@ -335,15 +387,30 @@ class ClassMemo:
         """What `put` remembered for *key* under this very watch of the
         class, or `MISS`."""
         entry = self._entries.get(key)
-        if entry is None or entry[0]() is not proof.cls or entry[1] != proof.stamp:
+        if (
+            entry is None
+            or entry[0]() is not proof.cls
+            or entry[1] != proof.stamp
+            or (entry[3] is not None and entry[3] != state_memo.GEN[0])
+        ):
             return _MISS
         proof.served += 1
         STATS["served"] += 1
         return entry[2]
 
-    def put(self, key: tuple, proof: _Proof, value: Any) -> None:
+    def put(
+        self, key: tuple, proof: _Proof, value: Any, reads_registry: bool = True, fold: tuple | None = None
+    ) -> None:
         """Remember *value*, computed under *proof*, when nothing moved
-        while it was."""
+        while it was. *reads_registry*: computing it read cash's registry
+        (`registry_reads`), so it is served only while `state_memo.GEN`
+        stands; else while the watch holds. *fold*: what `folding` gave
+        with *value*, which says both, and whether cash's state moved
+        while it was computed (then nothing is remembered)."""
+        if fold is not None:
+            reads_registry, gen = fold
+            if state_memo.GEN[0] != gen:
+                return
         cls = proof.cls
         if cls is None or not proof.holds():
             return
@@ -354,11 +421,21 @@ class ClassMemo:
         if len(self._named) > 4 * self._entries.maxsize:
             self._named.clear()
         self._named[named] = key
-        self._entries[key] = (proof._cls, proof.stamp, value)
+        self._entries[key] = (proof._cls, proof.stamp, value, state_memo.GEN[0] if reads_registry else None)
         STATS["recorded"] += 1
 
 
 MISS = _MISS
+
+
+def folding(compute: Callable[[], Any]) -> tuple[Any, tuple[bool, int]]:
+    """Run *compute*; return what it gave and the mark `ClassMemo.put`
+    takes as *fold*: whether it read cash's registry, and the generation
+    it began under."""
+    gen = state_memo.GEN[0]
+    value, read = registry_reads.reading(compute)
+    return value, (read, gen)
+
 
 #: `trace_items.class_digest` of a class on its own, by class.
 DIGESTS = ClassMemo()
@@ -437,6 +514,7 @@ class Capture:
         "reads",
         "reads_asked",
         "reads_found",
+        "reads_registry",
         "reports",
         "ttls",
         "watch",
@@ -510,12 +588,14 @@ def captured(compute: Callable[[], Any]) -> tuple[Capture | None, Any]:
     before = _outside()
     states_before = CALLEE_STATES_BUILT[0]
     try:
-        result = compute()
+        result, read = registry_reads.reading(compute)
     finally:
         for var, token in reversed(tokens):
             var.reset(token)
     cap = Capture()
     cap.callee_states = CALLEE_STATES_BUILT[0] - states_before
+    # A cached function's state is built from the registry.
+    cap.reads_registry = read or cap.callee_states > 0
     cap.ledger, cap.watch = own[0] or {}, own[1] or {}
     cap.owners = dict(own[2].owners) if own[2] is not None else {}
     cap.reports = dict(own[2].reports) if own[2] is not None else {}
