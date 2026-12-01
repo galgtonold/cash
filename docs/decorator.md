@@ -863,7 +863,7 @@ raises runs the call uncached with
 iterator argument (`key=lambda rows: tuple(rows)`) reads a copy of it: the
 body still gets every item, as without cash.
 
-<!-- claim: cash/decorator/explain.py:Explainer._note_matched_by @1d34c690, cash/decorator/runtime.py:KeyBuilder.call_args_hash @18fb6b48 -->
+<!-- claim: cash/decorator/explain.py:Explainer._note_matched_by @1d34c690, cash/decorator/runtime.py:KeyBuilder.call_args_hash @dda0db9e -->
 A hit whose arguments differ from those of the call that stored the entry
 is not reported, since that is the point. To see it,
 `f.explain(*args).details["matched_by"]` says when a hit was matched by

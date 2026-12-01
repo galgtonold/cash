@@ -134,9 +134,12 @@ def test_an_argument_in_another_state_misses(disk_cash):
     assert len(runs) == 2
 
 
-def test_a_key_function_keeps_it_running_every_time(disk_cash):
+def test_under_a_key_function_the_state_is_written_back_only_into_the_same_argument(disk_cash):
     """``key=`` says how calls differ, not what state the argument is in:
-    no state is written back under it."""
+    the state is written back only into an argument that holds what the
+    one the entry was stored from held, which every argument's own hash
+    shows. One the key function matches but that holds something else
+    runs, and ends as a plain call leaves it."""
     runs = []
 
     @disk_cash.cache(key=lambda v: len(v))
@@ -146,9 +149,14 @@ def test_a_key_function_keeps_it_running_every_time(disk_cash):
 
     for _ in range(3):
         v = np.zeros(4)
-        work(v)
+        assert work(v) == 1.0
         assert v.tolist() == [0.25] * 4
-    assert len(runs) == 3
+    assert len(runs) == 1
+    other, plain = np.full(4, 0.5), np.full(4, 0.5)
+    expected = _change(plain)
+    assert work(other) == expected
+    assert other.tolist() == plain.tolist()
+    assert len(runs) == 2
 
 
 class Box:

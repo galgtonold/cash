@@ -341,6 +341,11 @@ def split_for_key(
     return _KeyCopies(tuple(key_args), key_kwargs, splits, refused)
 
 
+def _keyed_by_function(spec: CachedFunction) -> bool:
+    """Does a ``key=`` function decide *spec*'s argument part?"""
+    return spec.arg_key is not None and spec.arg_key.key_fn is not None
+
+
 def _unkeyed_parameters(spec: CachedFunction) -> frozenset[str]:
     """The parameters *spec* leaves out of its key, defaults and all: the
     ignored ones, or every one under ``key=``."""
@@ -1358,11 +1363,44 @@ class KeyBuilder:
         except Exception:  # fails closed: a hash for the record only, never the key
             logger.debug("[CORE] could not hash every argument of %s", spec.name, exc_info=True)
             return None
-        # ``key=`` leaves every argument out of the key, yet each is still
-        # hashed here and after the body: when that is what a miss costs,
-        # CACHE-NET-LOSS says so.
-        self._args.note_arg_cost(spec.name, unkeyed=True)
+        self.note_unkeyed_arg_cost(spec)
         return digest
+
+    def note_unkeyed_arg_cost(self, spec: CachedFunction) -> None:
+        """``key=`` leaves every argument out of the key, yet each is still
+        hashed before the body and after it: when that is what a miss
+        costs, CACHE-NET-LOSS says so."""
+        self._args.note_arg_cost(spec.name, unkeyed=True)
+
+    def every_argument_hash(
+        self, spec: CachedFunction, args: tuple, kwargs: dict, normalized: tuple[tuple, dict] | None = None
+    ) -> tuple[str | None, ContentKeyed]:
+        """``(hash of every argument, which of them it holds by all they
+        hold)`` for a ``key=`` function: `ArgHasher.serialize_args` with a
+        `ContentKeyed` of its own armed, as the key's own argument hash is
+        for a function without ``key=``. The hash is None when they cannot
+        all be hashed.
+
+        The state a call left its arguments in is stored with its entry, and
+        written back by a hit, only while the arguments it is handed are in
+        the state the call found them in (`CallRunner.arguments_before`).
+        Under ``key=`` the key's match says nothing about that: the key
+        function decides which calls share an entry. This hash says it, as
+        the key's argument hash does for every other function."""
+        content = ContentKeyed()
+        content.armed = True
+        content_token = CONTENT_KEYED.set(content)
+        indexes_token = WALKED_INDEXES.set(content.indexes)
+        try:
+            digest = self._args.serialize_args(spec.name, args, kwargs, normalized=normalized)
+        except Exception:  # fails closed: unhashed: nothing is written back, the change refuses the store
+            logger.debug("[CORE] could not hash every argument of %s", spec.name, exc_info=True)
+            digest = None
+        finally:
+            content.armed = False
+            WALKED_INDEXES.reset(indexes_token)
+            CONTENT_KEYED.reset(content_token)
+        return digest, content
 
     def checked_arguments_hash(self, spec: CachedFunction, args: tuple, kwargs: dict) -> str | None:
         """The hash of *args* and *kwargs* the in-place-change check
@@ -1509,7 +1547,14 @@ class CallRunner:
             if verdict is None and isinstance(cached_data, rewrite_in_place.ArgumentsLeft):
                 left, why = self._opened(func_name, cached_data, arguments)
                 if why is None:
-                    writes, why = self._arguments_to_write(func_name, left, arguments, args_hash, content_keyed)
+                    held_by, holds = args_hash, content_keyed
+                    spec = self._registry.cached.get(func_name)
+                    if spec is not None and _keyed_by_function(spec):
+                        # The key function's match says nothing of the
+                        # state the arguments are in: their own hash does,
+                        # as it did before the call stored (`arguments_before`).
+                        held_by, holds = self._every_argument_held(spec, arguments)
+                    writes, why = self._arguments_to_write(func_name, left, arguments, held_by, holds)
                 if why is not None:
                     verdict = MissReason(MissKind.ARGS, why)
                 cached_data = left.result
@@ -2001,7 +2046,17 @@ class CallRunner:
                     # the body's changes do not move: hashed by content.
                     call.call_args_hash = self._content_args_hash(spec, call)
                 if not call.by_content:
-                    if copies is None:
+                    if copies is None and _keyed_by_function(spec):
+                        # Every argument, by its content: what a hit writes
+                        # the state this call leaves them in back on
+                        # (`arguments_before`).
+                        call.call_args_hash, call.args_content = self._keys.every_argument_hash(
+                            spec, args, kwargs, built.normalized_args
+                        )
+                        if call.call_args_hash is not None:
+                            # As `KeyBuilder.call_args_hash` notes it.
+                            self._keys.note_unkeyed_arg_cost(spec)
+                    elif copies is None:
                         call.call_args_hash = self._keys.call_args_hash(spec, args, kwargs, built)
                     else:
                         call.call_args_hash = self._keys.checked_arguments_hash(spec, *call.checked)
@@ -2233,17 +2288,22 @@ class CallRunner:
         its arguments pays for this on its first miss alone, and one that
         starts changing them later is stored from the miss after.
 
-        A call keyed by ``key=``, or on copies of its arguments, is never
-        stored with them."""
+        A call on copies of its arguments is never stored with them. Under
+        ``key=``, whose key holds no argument, what holds them is the hash
+        of every argument taken before the body
+        (`KeyBuilder.every_argument_hash`), which a hit takes again before
+        it writes anything back (`CallRunner._arguments_to_write`)."""
         if call.checked is not None:
-            return {}
-        arg_key = getattr(spec, "arg_key", None)
-        if arg_key is not None and arg_key.key_fn is not None:
             return {}
         if not spec.changes_arguments and spec.leaves_arguments_alone:
             return {}
-        content = call.content_keyed
-        keyed = content is not None and call.args_hash is not None
+        if _keyed_by_function(spec):
+            content, held_by = call.args_content, call.call_args_hash
+            if content is not None and content.tagged:
+                return {}  # by a statement tag: `content_only` hashes it otherwise after the body
+        else:
+            content, held_by = call.content_keyed, call.args_hash
+        keyed = content is not None and held_by is not None
         if not spec.changes_arguments and not (keyed and any(map(_takes_state, (*args, *kwargs.values())))):
             return {}
         named = self._checked_named(spec.name, args, kwargs) or {}
@@ -2258,7 +2318,7 @@ class CallRunner:
                         recording = rewrite_in_place.AttrRecording(value)
                     except Exception:  # noqa: BLE001 - fails closed: not recorded: a change refuses the store
                         continue
-                    before[name] = (value, recording, rewrite_in_place.KeyedBefore(call.args_hash))
+                    before[name] = (value, recording, rewrite_in_place.KeyedBefore(held_by))
                 continue
             if keyed and content.covers(value):
                 try:
@@ -2270,7 +2330,7 @@ class CallRunner:
                     before[name] = (
                         value,
                         rewrite_in_place.before_call(value, release=release),
-                        rewrite_in_place.KeyedBefore(call.args_hash),
+                        rewrite_in_place.KeyedBefore(held_by),
                     )
                 except Exception:  # noqa: BLE001 - fails closed: no shape: not stored with the result
                     pass
@@ -2617,6 +2677,18 @@ class CallRunner:
         except Exception:  # fails closed: not unpickled: not served
             logger.debug("[ATTRS] %s: sealed entry not opened", func_name, exc_info=True)
             return left, "the objects it bound could not be unpickled"
+
+    def _every_argument_held(
+        self, spec: CachedFunction, arguments: tuple[tuple, dict] | None
+    ) -> tuple[str | None, ContentKeyed | None]:
+        """`KeyBuilder.every_argument_hash` of the arguments a hit under
+        ``key=`` is handed, for `_arguments_to_write` to compare with the
+        one the entry was stored under; ``(None, None)``, which writes
+        nothing, when there are none, or one is an iterator, which hashing
+        would read."""
+        if arguments is None or any(is_one_shot_iterator(v) for v in (*arguments[0], *arguments[1].values())):
+            return None, None
+        return self._keys.every_argument_hash(spec, *arguments)
 
     def _arguments_to_write(
         self,

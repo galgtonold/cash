@@ -67,9 +67,10 @@ def test_an_argument_holding_other_values_is_not_served(disk_cash):
     assert len(runs) == 2, "the first call's entry was not served to the same values"
 
 
-def test_a_key_function_keeps_the_first_call_unstored(disk_cash):
-    """``key=`` holds what it returns, not the argument's state: its first
-    call is not stored, as before. The same body without it is."""
+def test_a_key_function_stores_the_first_call_too(disk_cash):
+    """``key=`` holds what it returns, not the argument's state, so the
+    hash of every argument, taken before the body, holds that instead: the
+    first call is stored, as the same body without ``key=`` is."""
     keyed_runs, plain_runs = [], []
 
     @disk_cash.cache(key=lambda a: len(a))
@@ -87,7 +88,7 @@ def test_a_key_function_keeps_the_first_call_unstored(disk_cash):
         keyed(a)
         plain(b)
         assert a.tolist() == b.tolist() == [0.0, 1.0]
-    assert len(keyed_runs) == 2
+    assert len(keyed_runs) == 1
     assert len(plain_runs) == 1
 
 

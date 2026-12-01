@@ -400,7 +400,7 @@ paths from the project root or pass absolute paths.
   ([`STORE-FAILED`](warnings.md#store-failed)), unless the function is
   `frozen=True`.
 <!-- claim: cash/decorator/runtime.py:CallRunner.arguments_left @487d71cc, cash/decorator/runtime.py:CallRunner._arguments_to_write @e4def210, cash/rewrite_in_place.py:refusal @abbcccec -->
-<!-- claim: cash/decorator/runtime.py:CallRunner.arguments_before @50acf221, cash/decorator/arg_hashing.py:ContentKeyed.covers @4d5faf1a -->
+<!-- claim: cash/decorator/runtime.py:CallRunner.arguments_before @b361ec7a, cash/decorator/arg_hashing.py:ContentKeyed.covers @4d5faf1a -->
 - A call that changed its argument in place is stored with the state it left
   the argument in when the argument is a NumPy array (not of objects), a
   pandas frame or Series whose index, columns and dtypes it kept (a Series of
@@ -413,6 +413,10 @@ paths from the project root or pass absolute paths.
   The cache key already holds such an
   argument by its content, so the first call is stored and the next call
   with the same values is a hit; nothing is hashed a second time for it.
+  Under `key=` the key's match says nothing of the argument's state, so
+  every argument is hashed before the body, and a hit hashes them again
+  before it writes anything back: an argument the key function matches
+  that holds something else runs the body.
   A hit writes a frame's columns as the call did: into the column's own
   array where the call wrote into it, as a new array where it gave the
   column one, so a name for a column's array (`h = df["a"].array`) sees
@@ -431,7 +435,7 @@ paths from the project root or pass absolute paths.
   When the key holds the argument some other way (a
   [registered hasher](tutorials/feature-guides/custom-hashers.md) for its
   type), the first call seen changing it is not stored: from then on, each
-  miss fingerprints it before the body runs. A call keyed with `key=`, one whose
+  miss fingerprints it before the body runs. A call whose
   result shares memory with the argument (`return X[:2]`), one whose changed
   argument is, is held by or shares memory with another argument
   (`f(a, a[::-1])`, `f(a, {"v": a[:2]})`) or a value the code the call ran

@@ -120,6 +120,7 @@ class Call:
         "polars_args",
         "keyed_parts",
         "content_keyed",
+        "args_content",
         "by_content",
         "stored_in",
         "traced",
@@ -174,6 +175,10 @@ class Call:
         #: Which arguments the key holds by all they hold
         #: (`arg_hashing.ContentKeyed`).
         self.content_keyed: Any = None
+        #: Under ``key=``: which arguments ``call_args_hash`` holds by all
+        #: they hold (`KeyBuilder.every_argument_hash`); the key itself
+        #: holds none of them.
+        self.args_content: Any = None
         #: ``call_args_hash`` was taken by the arguments' content, not by
         #: the statement tag the key holds one of them by
         #: (`arg_hashing.content_only`): the check after the body hashes

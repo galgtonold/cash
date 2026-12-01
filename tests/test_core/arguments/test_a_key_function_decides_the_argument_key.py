@@ -241,10 +241,15 @@ def test_strict_raises_on_an_impure_key_function_and_assume_safe_silences_it(cas
 
 def test_the_argument_mutation_check_still_sees_every_argument(cash_instance):
     """The key function leaves ``rows`` out; the body changing it in place is
-    still seen, and a body that leaves it alone is stored."""
+    still seen. A hit writes the change back only into rows that hold what
+    the stored call's held; other rows the key matches run the body. A body
+    that leaves it alone is stored."""
+
+    runs = []
 
     @cash_instance.cache(key=lambda rows, n: n)
     def grow(rows, n):
+        runs.append(1)
         rows.append(n)
         return len(rows)
 
@@ -255,8 +260,14 @@ def test_the_argument_mutation_check_still_sees_every_argument(cash_instance):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         grow([1], 2)
-        grow([1], 2)
-    assert grow.cache_info()["hits"] == 0  # never stored: the call changed an argument
+        rows = [1]
+        assert grow(rows, 2) == 2
+        assert rows == [1, 2]
+        assert len(runs) == 1
+        other = [5, 6]
+        assert grow(other, 2) == 3
+        assert other == [5, 6, 2]
+        assert len(runs) == 2
 
     size([1], 2)
     size([1, 2], 2)
