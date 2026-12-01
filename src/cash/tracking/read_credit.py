@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from cash._memo import READ_PATHS, SOURCE_FILES, LruMemo
 from cash._paths import is_remote_url, normalize_path
 from cash.install_paths import is_user_path
+from cash.tracking import io_watch
 from cash.tracking.read_classification import is_cash_internal, is_pseudo_fs, regular_file_stat
 
 from .. import _weak
@@ -186,20 +187,29 @@ _frame_kinds: LruMemo[str, str] = LruMemo(SOURCE_FILES)
 
 def frame_kind(filename: str) -> str:
     """``wrapper`` (the cached call's own), ``cash``, ``user`` or ``other``,
-    remembered per filename: every read walks the stack."""
+    remembered per filename: every read walks the stack. Classed as cash's
+    own work (`io_watch.own_work`): what that reads (the listing of an
+    import folder, `install_paths`) is no read of the code observed, and,
+    met from inside a read's consumer, asked for this file again without
+    end."""
     kind = _frame_kinds.get(filename)
     if kind is None:
-        kind = (
-            "wrapper"
-            if _is_cash_wrapper(filename)
-            else "cash"
-            if filename and os.path.normcase(filename).startswith(_CASH_PACKAGE_DIR)
-            else "user"
-            if is_user_path(filename)
-            else "other"
-        )
+        with io_watch.own_work():
+            kind = _frame_kind_now(filename)
         _frame_kinds[filename] = kind
     return kind
+
+
+def _frame_kind_now(filename: str) -> str:
+    return (
+        "wrapper"
+        if _is_cash_wrapper(filename)
+        else "cash"
+        if filename and os.path.normcase(filename).startswith(_CASH_PACKAGE_DIR)
+        else "user"
+        if is_user_path(filename)
+        else "other"
+    )
 
 
 #: absolute path -> resolved path, for reads outside a tracker; `note_untracked_read`.
