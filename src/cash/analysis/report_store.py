@@ -101,7 +101,21 @@ _MAX_STEPS = 8
 #: The endings of a built extension's file.
 _EXTENSION_SUFFIXES = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 
-STATS = {"loaded": 0, "stored": 0, "missed": 0, "stale": 0, "refused": 0, "cheap": 0, "failed": 0, "verified": 0}
+#: ``unwritten``: files of reports the disk refused to take (full, or
+#: read-only). Each such report is walked again by the next process, which
+#: is all it costs; counted so a process that stored less than it worked out
+#: says why.
+STATS = {
+    "loaded": 0,
+    "stored": 0,
+    "missed": 0,
+    "stale": 0,
+    "refused": 0,
+    "cheap": 0,
+    "failed": 0,
+    "verified": 0,
+    "unwritten": 0,
+}
 
 
 class StoredReportMismatch(_verify.Mismatch):
@@ -1609,6 +1623,8 @@ def flush(*, at_exit: bool = False) -> None:
         data = {"kind": _KIND, "format": _FORMAT, "root": _spelled_root(root), "entries": entries}
         if scan_store.write_json(file.parent, file, data):
             STATS["stored"] += 1
+        else:
+            STATS["unwritten"] += 1
 
 
 def verify(func: Any, loaded: PurityReport, walked: PurityReport, walk: Any) -> None:

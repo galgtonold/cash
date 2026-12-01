@@ -122,6 +122,10 @@ def test_namedtuple_methods_of_a_user_class_are_read_in_a_new_process(tmp_path):
     second = _run(code)
     # What only the second process analyses is stored by it, and read by the third.
     third = _run(code)
+    # A report the disk refused (full, or read-only) is missed by every later
+    # process: say so rather than fail on the counts below.
+    runs = (first["stats"], second["stats"], third["stats"])
+    assert not any(r["unwritten"] for r in runs), ("a report file was refused by the disk", runs)
     # Every report the first two processes stored is read, none walked again. The
     # trace reaches the three namedtuple methods and walks them.
     stored = first["stats"]["stored"] + second["stats"]["stored"]
