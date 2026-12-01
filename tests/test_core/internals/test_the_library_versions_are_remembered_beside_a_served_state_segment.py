@@ -98,10 +98,15 @@ def test_the_versions_are_served_on_a_hit_and_name_the_library(c, walks):
     assert _state(c, f)[0] == state
 
 
-def test_an_upgrade_cash_is_told_of_is_worked_out_again(c, walks, monkeypatch):
+def test_an_upgrade_cash_is_told_of_is_worked_out_again(c, walks, monkeypatch, tmp_path):
     f = c.cache(average)
     old = _warm(c, f, walks)
     real = library_versions._version
+    # The map of installs, with the versions of the libraries it has
+    # followed, is saved for the next process under the per-user cache: the
+    # made-up version must not reach it, or every later process (another
+    # test worker too) reads numpy 999.0 from it.
+    monkeypatch.setattr(library_versions, "per_user_cache_root", lambda: tmp_path / "user")
     monkeypatch.setattr(library_versions, "_version", lambda dist: "999.0" if dist == "numpy" else real(dist))
     library_versions.forget()
     try:

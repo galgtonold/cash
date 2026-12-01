@@ -243,7 +243,7 @@ def test_explain_predicts_the_key_of_a_call_that_took_a_frame(disk_cash):
     assert summarise.explain(frame).would_hit
 
 
-def test_a_miss_after_an_upgrade_names_the_library(disk_cash, monkeypatch):
+def test_a_miss_after_an_upgrade_names_the_library(disk_cash, monkeypatch, tmp_path):
     from cash.decorator import library_versions
 
     @disk_cash.cache
@@ -253,6 +253,11 @@ def test_a_miss_after_an_upgrade_names_the_library(disk_cash, monkeypatch):
     frame = pd.DataFrame({"a": [1, 2]})
     summarise(frame)
     real = library_versions._version
+    # The map of installs, with the versions of the libraries it has
+    # followed, is saved for the next process under the per-user cache: the
+    # made-up version must not reach it, or every later process (another
+    # test worker too) reads pandas 999.0 from it.
+    monkeypatch.setattr(library_versions, "per_user_cache_root", lambda: tmp_path / "user")
     monkeypatch.setattr(library_versions, "_version", lambda dist: "999.0" if dist == "pandas" else real(dist))
     library_versions.forget()
     try:
