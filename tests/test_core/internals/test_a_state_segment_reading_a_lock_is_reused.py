@@ -111,6 +111,7 @@ def memo_kind(request, monkeypatch):
         monkeypatch.setattr(state_memo, "VERIFY", False)
         monkeypatch.setattr(state_memo, "_world_epoch", lambda: 1)
         monkeypatch.setattr(state_memo, "moved", lambda: None)
+        monkeypatch.setattr(state_memo, "moved_registry", lambda: None)
         monkeypatch.setattr(state_memo.StateMemo, "_holds", lambda self: True)
         monkeypatch.setattr(hit_memo.ContentProbe, "__call__", lambda self: self.digest)
     return request.param

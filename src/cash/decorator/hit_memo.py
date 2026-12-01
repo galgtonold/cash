@@ -147,14 +147,19 @@ class HitMemoMismatch(_verify.Mismatch):
     key build no longer gives."""
 
 
-def bump() -> None:
+def bump(registry_only: bool = False) -> None:
     """Something cash keeps changed in a way any key may read (a clear, a
     registration, a setting): no remembered hit is served until it is met
     again through the ordinary path. Nor is a remembered state segment
-    (`state_memo`)."""
+    (`state_memo`). *registry_only*: the change is the registry's alone (a
+    registration), which a fold that read nothing of it does not see
+    (`state_memo.moved_registry`)."""
     from . import state_memo
 
-    state_memo.moved()
+    if registry_only:
+        state_memo.moved_registry()
+    else:
+        state_memo.moved()
     if _cw is not None:
         _cw.bump_cash()
 

@@ -119,10 +119,13 @@ def _folded_afresh(monkeypatch, fn, *args):
 def test_the_class_of_a_cached_methods_instance_is_served(mod, study, lazy_module):
     for _ in range(3):
         study.fit(10)
-    before = (_served(mod.Study, "carrier"), _served(mod.Study, "surface"))
+    # The code the class reaches is remembered under the same watch as
+    # what its methods read (`class_memo.WIDEST`): both are served by it.
+    before = (_served(mod.Study, "carrier"), class_memo.STATS["served"], class_memo.STATS["scans"])
     assert study.fit(10) == 23
-    assert _served(mod.Study, "carrier") > before[0], "the class's fold was folded again"
-    assert _served(mod.Study, "surface") > before[1], "the code the class reaches was walked again"
+    assert _served(mod.Study, "carrier") >= before[0] + 2, "the class's folds were folded again"
+    assert class_memo.STATS["served"] >= before[1] + 2, "the code the class reaches was walked again"
+    assert class_memo.STATS["scans"] == before[2]
 
 
 def test_it_keys_as_folding_again(mod, study, lazy_module, monkeypatch):

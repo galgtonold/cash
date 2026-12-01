@@ -923,12 +923,12 @@ def _remembered(cls: type, kind: str, compute: Any) -> str:
     if got is not class_memo.MISS and not class_memo.VERIFY and not _started_in(got[1], starts):
         _note_cell_codes(got[1])
         return got[0]
-    fresh, codes = _noting_cell_codes(compute)
+    (fresh, codes), fold = class_memo.folding(lambda: _noting_cell_codes(compute))
     if _started_in(codes, starts):
         return fresh
     if got is not class_memo.MISS and got[0] != fresh:
         raise class_memo.ClassMemoMismatch(f"the {kind} of {class_qualname(cls)} changed unseen")
-    class_memo.DIGESTS.put(key, proof, (fresh, codes))
+    class_memo.DIGESTS.put(key, proof, (fresh, codes), fold=fold)
     return fresh
 
 

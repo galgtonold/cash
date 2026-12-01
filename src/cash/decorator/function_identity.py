@@ -37,6 +37,7 @@ from ..loaded_code import (
 )
 from ..source_norm import bytecode_identity, code_consts_without_docstring
 from ..source_reading import defining_file
+from . import registry_reads
 
 logger = logging.getLogger(__name__)
 
@@ -144,10 +145,12 @@ def warn_source_changed_since_load(fn: Callable) -> None:
 
 
 def _generation_moved() -> None:
-    """A pin changed: a remembered state segment read the old one."""
+    """A pin changed: a remembered state segment read the old one. Pins
+    are the registry's: read only through `OwnSourcePins.pin_own_source`,
+    which notes each read (`registry_reads`)."""
     from . import state_memo
 
-    state_memo.moved()
+    state_memo.moved_registry()
 
 
 def func_key(func: Callable) -> str:
@@ -425,6 +428,7 @@ class OwnSourcePins:
         decorated before, which no fold has read a pin of) and the object
         held none.
         """
+        registry_reads.note()
         key = id(func)
         owner = func
         # A partial has no code of its own, and the fallbacks below then keyed

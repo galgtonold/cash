@@ -26,7 +26,7 @@ from ..diagnostics import warn_diagnostic
 from ..exceptions import CashCacheIneffectiveWarning
 from ..graph import DependencyGraph
 from ..source_norm import bytecode_identity
-from . import code_trace, hit_memo, state_memo
+from . import code_trace, hit_memo, registry_reads, state_memo
 from .cached_function import CachedFunction, PurityMode
 from .call_state import KeyBuildFailed
 from .explain import MissKind, MissReason
@@ -160,13 +160,35 @@ def warn_inert_dependency(notices: Notices, func_name: str, dep: Callable[..., A
     )
 
 
+class _NotedGraph(DependencyGraph):
+    """The registry's dependency graph, whose reads a fold notes
+    (`registry_reads`)."""
+
+    def get_dependencies(self, node: str) -> set[str]:
+        registry_reads.note()
+        return super().get_dependencies(node)
+
+    def has_dependents(self, node: str) -> bool:
+        registry_reads.note()
+        return super().has_dependents(node)
+
+
 class FunctionRegistry:
     """The cached functions of one `Cash`, the dependencies between them, and
-    their one-time analysis: what the state segment of every key is built from."""
+    their one-time analysis: what the state segment of every key is built from.
+
+    Every read of it, through an attribute, one of its tables or its graph,
+    is noted for the fold running (`registry_reads`); every change to it
+    moves `state_memo.GEN` (`state_memo.moved_registry`)."""
+
+    def __getattribute__(self, name: str) -> Any:
+        registry_reads.note()
+        return object.__getattribute__(self, name)
 
     def __init__(self) -> None:
-        #: func_name -> its decoration's options and per-process state.
-        self.cached: dict[str, CachedFunction] = {}
+        #: func_name -> its decoration's options and per-process state. Held
+        #: by reference by the argument hasher too, so its reads are noted.
+        self.cached: dict[str, CachedFunction] = state_memo.NotedDict()
         #: func_name -> the decorated function.
         self.functions: dict[str, Callable[..., Any]] = state_memo.GenerationDict()
         #: func_name -> its source identity at decoration.
@@ -174,7 +196,7 @@ class FunctionRegistry:
         #: DataSource id -> the source, from ``depends_on``.
         self.data_sources: dict[str, DataSource] = state_memo.GenerationDict()
         #: Edges from a cached function to what it calls or declares.
-        self.graph = DependencyGraph()
+        self.graph = _NotedGraph()
         #: The `ArgHasher` keying this cash's calls, set by `Cash`: whether a
         #: hasher is registered decides what a key reads of a value.
         self.arg_hasher: Any = None
@@ -364,7 +386,7 @@ class FunctionRegistry:
         that are inert, for the caller to warn about (`warn_inert_dependency`)."""
         func, func_name = cf.func, cf.name
         # A new function may be another's callee: no remembered hit holds.
-        hit_memo.bump()
+        hit_memo.bump(registry_only=True)
         previous = self.cached.get(func_name)
         if previous is not None:
             cf.carry_over(previous)
@@ -381,7 +403,7 @@ class FunctionRegistry:
         # A downstream that depends on this function inherits its TTL
         # (effective TTL = min over the dependency closure).
         self._effective_ttl_cache.clear()
-        state_memo.moved()
+        state_memo.moved_registry()
         return inert
 
     def _register_static_dependencies(
@@ -650,7 +672,7 @@ class FunctionRegistry:
         cheap on repeated registrations.
         """
         self.populated.add(func_name)
-        state_memo.moved()
+        state_memo.moved_registry()
         try:
             # A bare reference to a function wrapped elsewhere is an edge
             # too: the key leaves it out when the caller's helpers already
@@ -702,4 +724,4 @@ class FunctionRegistry:
                 self._closure_reports[func] = report
             except TypeError:
                 pass  # not weak-referenceable: the name's report stands for it
-        state_memo.moved()
+        state_memo.moved_registry()
