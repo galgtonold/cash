@@ -3001,6 +3001,14 @@ static PyObject *py_world_watch_type(PyObject *self, PyObject *t) {
     PyTypeObject *tp = (PyTypeObject *)t;
     if (ensure_watchers() < 0) return NULL;
     if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE)) Py_RETURN_NONE;
+    /* Never watched by cash's type watcher before (no watcher is ever taken
+     * off a type): an entry at its address is a dead type's, whose class a
+     * new one was allocated over. No type watcher tells of a type freed, so
+     * its entry stays. Nothing a memo checks can name that dead type (a memo
+     * holds the types it checks), so the new type is no rename of it:
+     * taking it for one moved the world, and the scan that met the new
+     * class gave no proof. */
+    int fresh = !(tp->tp_watched & (1 << type_wid));
     if (went_add(&wts, &wts_cap, &wts_used, &wts_tomb, (uintptr_t)t, 1) < 0) return NULL;
     if (PyType_Watch(type_wid, t) < 0) return NULL;
     /* its dict too: a write while it has no tag reaches no type watcher */
@@ -3015,7 +3023,7 @@ static PyObject *py_world_watch_type(PyObject *self, PyObject *t) {
         PyHeapTypeObject *h = (PyHeapTypeObject *)tp;
         /* renamed or rebased since it was last watched: memos made before
          * may name it */
-        if (e->name && (e->name != h->ht_name || e->qualname != h->ht_qualname || e->bases != tp->tp_bases ||
+        if (e->name && !fresh && (e->name != h->ht_name || e->qualname != h->ht_qualname || e->bases != tp->tp_bases ||
                         e->mro != tp->tp_mro || e->meta != (PyObject *)Py_TYPE(tp)))
             world_bump();
         Py_XINCREF(h->ht_name); Py_XSETREF(e->name, h->ht_name);
