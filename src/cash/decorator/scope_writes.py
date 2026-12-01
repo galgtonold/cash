@@ -23,6 +23,14 @@ by name at run time (``globals()``, ``vars``, ``getattr``, a frame's or a
 function's globals, a cell's contents; `_DYNAMIC_NAMES`, `_DYNAMIC_ATTRS`)
 runs the call uncached.
 
+A lazy load is the other exception: a global every write of which sits
+behind a test that it is unset (``if W is None: W = load()``; `lazy_init`).
+Such a call is keyed by the global's value and cached while that value fails
+every such test, since then no write can run, and runs uncached while the
+global is unset (`KeyBuilder._lazy_loads`), so the load runs as in plain
+Python. Code that may reach a global by a string, or ``setattr`` it, keeps
+it an ordinary write.
+
 A captured variable the function binds is one of the cells it closes over
 (its ``co_freevars``), not one a function defined inside it shares with it,
 which lives for one call only. A write ``# @cash:assume-safe`` waives (on its
@@ -66,9 +74,18 @@ from ..analysis.bytecode import DEREF_WRITES, GLOBAL_WRITES
 from ..analysis.mutations import MUTATING_METHODS
 from ..effect_observer import code_waivers, line_waived
 from ..install_paths import is_user_code_file
+from ..loaded_code import loaded_code_matches_disk
 from .closure_fold import iter_code_scopes
+from .lazy_init import lazy_gates
 
-__all__ = ["SCOPE_WRITE_FIX", "inplace_changes_read", "inplace_message", "reads_name", "unwaived_writes"]
+__all__ = [
+    "SCOPE_WRITE_FIX",
+    "inplace_changes_read",
+    "inplace_message",
+    "lazy_loads",
+    "reads_name",
+    "unwaived_writes",
+]
 
 #: Loads that read a name: a module global or builtin, a cell, an attribute.
 _NAME_READS = frozenset(
@@ -122,21 +139,24 @@ class _Scan:
     reads: frozenset[str]
     #: It can reach a name by a string at run time (`_DYNAMIC_NAMES`).
     dynamic: bool
+    #: ``(name, gate, "global N (line 7 of f.py)")`` for each global its own
+    #: body writes, unwaived, only as a lazy load (`lazy_init`).
+    lazy: tuple[tuple[str, Any, str], ...] = ()
+    #: It may rebind a global other than by its name: ``setattr``,
+    #: ``delattr``, or an attribute store or delete named as one of `lazy`.
+    rebinds_by_name: bool = False
 
 
 #: ``code -> _Scan`` (`_scan`): the bytecode and the comments on its lines
 #: are read once per code object.
 _MEMO: dict[types.CodeType, _Scan] = {}
 _MAX_MEMO = 4096
+#: Calls that rebind an attribute, a module's global included, by a string.
+_SETTERS = frozenset({"setattr", "delattr"})
 
 
-def unwaived_writes(functions: list[Any]) -> list[str]:
-    """``"global N (line 7 of f.py)"`` for each module global or captured
-    variable one of *functions* (what a call runs,
-    `FunctionRegistry.code_functions`) rebinds or deletes, sorted, leaving
-    out what ``# @cash:assume-safe`` waives and a pure counter (a name none
-    of them reads except to move it on: the module docstring)."""
-    scans: list[_Scan] = []
+def _scans(functions: list[Any]) -> list[tuple[Any, _Scan]]:
+    out: list[tuple[Any, _Scan]] = []
     for fn in functions:
         target = plain_getattr(fn, "__func__", fn)
         code = plain_getattr(target, "__code__", None)
@@ -148,12 +168,74 @@ def unwaived_writes(functions: list[Any]) -> list[str]:
             if len(_MEMO) >= _MAX_MEMO:
                 _MEMO.clear()
             _MEMO[code] = found
-        scans.append(found)
-    dynamic = any(scan.dynamic for scan in scans)
+        out.append((target, found))
+    return out
+
+
+def _lazy_allowed(scans: list[tuple[Any, _Scan]]) -> bool:
+    """May a lazy load in *scans* stand apart from other writes: no code
+    the call runs reaches a global by a string or rebinds one by
+    attribute (`lazy_init`)."""
+    return not any(scan.dynamic or scan.rebinds_by_name for _target, scan in scans)
+
+
+def unwaived_writes(functions: list[Any]) -> list[str]:
+    """``"global N (line 7 of f.py)"`` for each module global or captured
+    variable one of *functions* (what a call runs,
+    `FunctionRegistry.code_functions`) rebinds or deletes, sorted, leaving
+    out what ``# @cash:assume-safe`` waives, a pure counter (a name none
+    of them reads except to move it on: the module docstring) and a lazy
+    load (`lazy_loads`)."""
+    scans = _scans(functions)
+    dynamic = any(scan.dynamic for _target, scan in scans)
     read: set[str] = set()
-    for scan in scans:
+    for _target, scan in scans:
         read.update(scan.reads)
-    return sorted({what for scan in scans for name, what in scan.writes if dynamic or name in read})
+    found = {what for _target, scan in scans for name, what in scan.writes if dynamic or name in read}
+    if not _lazy_allowed(scans) or any(not _matches_disk(target) for target, scan in scans if scan.lazy):
+        found.update(what for _target, scan in scans for _name, _gate, what in scan.lazy)
+    return sorted(found)
+
+
+def lazy_loads(functions: list[Any]) -> list[tuple[dict, str, Any, str]]:
+    """``(module globals, name, gate, "global N (line 7 of f.py)")`` for
+    each global one of *functions* loads lazily (`lazy_init`), when
+    `unwaived_writes` leaves those writes out: the call is keyed by the
+    global's value and runs uncached while a load may run
+    (`lazy_init.may_load`)."""
+    scans = _scans(functions)
+    if not _lazy_allowed(scans):
+        return []
+    out = []
+    for target, scan in scans:
+        if not scan.lazy:
+            continue
+        g = plain_getattr(target, "__globals__", None)
+        if not isinstance(g, dict):
+            continue
+        out.extend((g, name, gate, what) for name, gate, what in scan.lazy)
+    return out
+
+
+#: Codes whose text on disk was found to be what runs (`_matches_disk`).
+_ON_DISK: dict[types.CodeType, bool] = {}
+
+
+def _matches_disk(target: Any) -> bool:
+    """Is the text a lazy load was read from what *target* runs? Once
+    true for a code object it stays true: its analysis was made then."""
+    code = plain_getattr(target, "__code__", None)
+    if code in _ON_DISK:
+        return True
+    try:
+        ok = loaded_code_matches_disk(target)
+    except Exception:  # noqa: BLE001 - fails closed: unread, the lazy load counts as a write
+        return False
+    if ok:
+        if len(_ON_DISK) >= _MAX_MEMO:
+            _ON_DISK.clear()
+        _ON_DISK[code] = True
+    return ok
 
 
 def _scan(code: types.CodeType) -> _Scan:
@@ -161,8 +243,11 @@ def _scan(code: types.CodeType) -> _Scan:
     waived_all = whole is not None and whole[1]
     shared = frozenset(code.co_freevars) - frozenset(code.co_cellvars)
     writes: list[tuple[str, str]] = []
+    lazy: list[tuple[str, Any, str]] = []
+    gates: dict[str, Any] | None = None
+    attr_writes: set[str] = set()
     reads: set[str] = set()
-    dynamic = False
+    dynamic = setters = False
     for scope in iter_code_scopes(code):
         instructions = list(dis.get_instructions(scope))
         counters = _counter_loads(instructions)
@@ -177,7 +262,11 @@ def _scan(code: types.CodeType) -> _Scan:
                     _DYNAMIC_ATTRS if "ATTR" in ins.opname or ins.opname == "LOAD_METHOD" else _DYNAMIC_NAMES
                 ):
                     dynamic = True
+                if ins.argval in _SETTERS and "ATTR" not in ins.opname and ins.opname != "LOAD_METHOD":
+                    setters = True
                 continue
+            if ins.opname in ("STORE_ATTR", "DELETE_ATTR") and isinstance(ins.argval, str):
+                attr_writes.add(ins.argval)
             if waived_all:
                 continue
             if ins.opname in GLOBAL_WRITES:
@@ -188,8 +277,22 @@ def _scan(code: types.CodeType) -> _Scan:
                 continue
             if _waived(scope, code, kind, ins.argval, line):
                 continue
-            writes.append((ins.argval, f"{kind} {ins.argval} (line {line} of {scope.co_filename})"))
-    return _Scan(tuple(dict.fromkeys(writes)), frozenset(reads), dynamic)
+            what = f"{kind} {ins.argval} (line {line} of {scope.co_filename})"
+            if kind == "global" and scope is code:
+                if gates is None:
+                    gates = lazy_gates(code) or {}
+                if ins.argval in gates:
+                    lazy.append((ins.argval, gates[ins.argval], what))
+                    continue
+            writes.append((ins.argval, what))
+    lazy_names = {name for name, _gate, _what in lazy}
+    return _Scan(
+        tuple(dict.fromkeys(writes)),
+        frozenset(reads),
+        dynamic,
+        tuple(dict.fromkeys(lazy)),
+        setters or bool(attr_writes & lazy_names),
+    )
 
 
 def _counter_loads(instructions: list[dis.Instruction]) -> frozenset[int]:

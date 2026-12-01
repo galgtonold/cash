@@ -569,6 +569,8 @@ paths from the project root or pass absolute paths.
   dict, a get-or-create registry in a helper), runs every call uncached
   ([`IMPURE-SCOPE-MUTATION`](warnings.md#impure-scope-mutation)): a hit
   would skip the change and return what the first call returned. A global
+  it loads lazily (`if WORDS is None: WORDS = load()`) runs uncached until
+  it is loaded and is cached after. A global
   it only changes and never reads (a list it logs to) and a call counter
   (`RUNS["n"] += 1`, `C[k] = C.get(k, 0) + 1`) are still cached; a hit
   skips the change

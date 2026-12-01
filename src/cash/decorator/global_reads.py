@@ -28,6 +28,7 @@ from ..analysis.purity_policy import REPORTED_METHODS
 from ..exceptions import SOURCE_RETRIEVAL_ERRORS
 from ..source_reading import getsource, getsourcelines, own_source
 from .closure_fold import iter_code_scopes, unsafe_uses_of, waived_use_filter
+from .lazy_init import lazy_gates
 
 #: Dunder globals that are machine or import machinery, never user data.
 #:
@@ -479,6 +480,13 @@ class GlobalReads:
 
         scopes = tuple(iter_code_scopes(code))
         written = {name for scope in scopes for name in argvals(scope, GLOBAL_WRITES)}
+        lazy: frozenset[str] = frozenset()
+        if written:
+            # A global the body only loads lazily is read by its value: a
+            # call runs keyed by it only once it is loaded (`lazy_init`).
+            nested = {name for scope in scopes[1:] for name in argvals(scope, GLOBAL_WRITES)}
+            lazy = frozenset(set(lazy_gates(code) or ()) - nested)
+            written -= lazy
         # Names LOADED as globals, not every name in ``co_names``: that also
         # holds attribute names, so `b.lock` read the module's unrelated `lock`
         # and warned KEY-UNHASHABLE-GLOBAL about a global never read.
@@ -525,7 +533,11 @@ class GlobalReads:
         provisional: frozenset = frozenset()
         if candidates:
             try:
-                hard, provisional = _mutated_globals(func, getsource(func), frozenset(candidates))
+                source = getsource(func)
+                hard, provisional = _mutated_globals(func, source, frozenset(candidates))
+                if hard & lazy:
+                    # Its lazy load is an assignment, not a change in place.
+                    hard = hard - lazy | _changed_in_place(func, source, hard & lazy)
                 candidates -= hard
             except SOURCE_RETRIEVAL_ERRORS:
                 # No source (`python - <<EOF`, `python -c`, `exec`): the
@@ -875,6 +887,23 @@ def _mutated_globals(func: Callable, source: str, candidates: frozenset[str]) ->
         "mutated-globals", source, "\0".join(sorted(candidates)), compute, encoded, decoded
     )
     return hard, provisional
+
+
+def _changed_in_place(func: Callable, source: str, names: frozenset[str]) -> set[str]:
+    """Which of *names*, globals *func* assigns to as a lazy load
+    (`lazy_init`), its body also changes in place: `_mutated_globals_now`
+    with each plain assignment to one of them left out."""
+    tree = ast.parse(textwrap.dedent(source))
+    for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field, None)
+            if not isinstance(stmts, list):
+                continue
+            for i, stmt in enumerate(stmts):
+                target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else None
+                if isinstance(target, ast.Name) and target.id in names:
+                    stmts[i] = ast.copy_location(ast.Expr(value=stmt.value), stmt)
+    return _mutated_globals_now(func, tree, names)[0]
 
 
 def _waiver_comment_near(func: Callable, source: str) -> bool:

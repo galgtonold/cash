@@ -1177,13 +1177,14 @@ waiver where the write is made (`# @cash:assume-safe` on its line, `with
 cash.assume_safe():` around it, `assume_safe=True`) stores it again, and a
 hit then skips the write.
 
-<!-- claim: cash/decorator/runtime.py:KeyBuilder._rebinds_its_scope @933ccc86, cash/decorator/scope_writes.py:unwaived_writes @5dd39e86 -->
+<!-- claim: cash/decorator/runtime.py:KeyBuilder._rebinds_its_scope @4c4e2b1c, cash/decorator/scope_writes.py:unwaived_writes @7ac0a833 -->
 A function that rebinds a module global or a variable it closes over
 (`global N; N = N + 1`, `nonlocal n; n += 1`), in its own body, in a helper
 it calls or in a cached function it runs, is reported here too, and every
 call runs uncached: plain Python reads the new value on the next call,
 which the key does not hold and a hit would not set. A variable of the
-call that a function defined inside it rebinds is not such state. Nor is a
+call that a function defined inside it rebinds is not such state, and a
+global it loads lazily is cached once loaded (below). Nor is a
 pure counter: a name nothing the call runs reads except to move itself on
 (`N += k`, `N = N + k`, `N = N - 1`, with `k` a constant, a local or a name
 the call does not rebind) cannot change what it returns, so the call is
@@ -1194,6 +1195,21 @@ where the write is made (`# @cash:assume-safe` on its line, on its
 `global` / `nonlocal` line or on the `def` line, or `assume_safe=True`)
 caches it again, and a hit then skips the write and returns what the first
 call returned.
+
+<!-- claim: cash/decorator/lazy_init.py:may_load @74e7a54c, cash/decorator/runtime.py:KeyBuilder._lazy_loads @ef1bff75 -->
+A global the code loads lazily is cached once it is loaded:
+`if WORDS is None: WORDS = load()` (or `not WORDS`, `WORDS == ()`,
+`WORDS is _UNSET`, an early `if WORDS is not None: return WORDS`,
+`WORDS = WORDS or load()`, the same test again under a lock). When every
+write of the global is behind such a test and the value it holds fails the
+test, no write can run, so the call is keyed by that value and a hit leaves
+the global as plain Python does. While it is unset the call runs uncached,
+without a warning, and loads it; a new process loads it again on its first
+call. A test cash cannot read without running your code (`not WORDS` on
+an instance of your class) runs every call uncached, with this warning, as
+does another write of the name in the call, `setattr` or `globals()` in
+it, a variable captured from an enclosing function loaded this way, and a
+memo dict filled per argument (`if k not in CACHE: CACHE[k] = load(k)`).
 
 <!-- claim: cash/decorator/scope_writes.py:inplace_changes_read @d3983750, cash/decorator/scope_writes.py:_use @efcb4d22 -->
 A function that changes in place a module global or an object it closes
@@ -1467,7 +1483,7 @@ program runs.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/decorator/runtime.py:KeyBuilder.resolve @e3ddd728 -->
+<!-- claim: cash/decorator/runtime.py:KeyBuilder.resolve @3e7101e2 -->
 **What happened.** Something raised while cash built the cache key. The
 message names the exception and, when it can, the argument type. The call ran
 and returned its real result, uncached.
@@ -2097,7 +2113,7 @@ first cached call differs between runs. Turn the check off with
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/decorator/runtime.py:KeyBuilder.resolve @e3ddd728 -->
+<!-- claim: cash/decorator/runtime.py:KeyBuilder.resolve @3e7101e2 -->
 **What happened.** An argument could not be hashed, so no key could be built.
 The message names the type, says the value is nested in a container, or says
 it is nested too deeply to key: deeper than pickle follows, such as a long

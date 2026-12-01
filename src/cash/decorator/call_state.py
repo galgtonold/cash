@@ -85,6 +85,9 @@ class BuiltKey(NamedTuple):
     #: (`HELD_BY_NAME`): stored only with a trace of what ran, or else with
     #: a check of their code in full (`CallRunner.finish_miss`).
     narrowed: bool = False
+    #: ``(module globals, name, value, where)`` for each global the call's
+    #: code loads lazily, as the key read it (`KeyBuilder._lazy_loads`).
+    lazy_loads: tuple = ()
     #: What the build hashed once (`KEY_BUILD_DIGESTS`), for a check made
     #: later in the same call to take from instead of hashing it again
     #: (`KeyBuilder.carried_helpers_digest`).
@@ -136,6 +139,7 @@ class Call:
         "refusal_key",
         "args_fingerprinted",
         "fill_mark",
+        "lazy_loads",
     )
 
     def __init__(self, args: tuple, kwargs: dict) -> None:
@@ -152,6 +156,9 @@ class Call:
         #: When the call started, for the ``cached_property`` slots its
         #: body fills on Enum members (`class_data.note_getter_fills`).
         self.fill_mark = sys.maxsize
+        #: The globals the call's code loads lazily, as its key read them
+        #: (`BuiltKey.lazy_loads`), checked after the body.
+        self.lazy_loads: tuple = ()
         #: What the watched globals' attributes were bound to just before the
         #: body ran (`purity_checks.watched_identities`).
         self.watch_identities: dict | None = None

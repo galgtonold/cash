@@ -66,6 +66,7 @@ from . import (
     class_writes,
     code_trace,
     hit_memo,
+    lazy_init,
     library_reads,
     scope_writes,
     state_memo,
@@ -169,6 +170,8 @@ class Unkeyable(NamedTuple):
     reason: MissReason
 
 
+#: A global not bound at all (`KeyBuilder._lazy_loads`).
+_UNBOUND = object()
 _UNHASHABLE = MissReason(MissKind.UNHASHABLE, "an argument could not be hashed, so there is no key to look up")
 _KEY_FAILED = MissReason(MissKind.KEY_FAILED, "building the key raised")
 #: The item an entry stored without a trace holds for the helpers of code
@@ -490,7 +493,7 @@ class KeyBuilder:
             )
         return handed
 
-    def _rebinds_its_scope(self, spec: CachedFunction) -> MissReason | None:
+    def _rebinds_its_scope(self, spec: CachedFunction, held: list | None = None) -> MissReason | None:
         """Why a call of a function that rebinds a module global or a
         variable it closes over, or changes one in place that it also reads,
         runs uncached (`scope_writes`), warned about once; None when the code
@@ -520,7 +523,7 @@ class KeyBuilder:
         if not found and not changed:
             seen = self._mutations.moves_read(plain_getattr(spec.func, "__code__", None))
             if seen is None:
-                return None
+                return self._lazy_loads(spec, functions, held)
             changed = [seen]
         what = _first_three(found or changed)
         verb = "rebinds" if found else "changes in place"
@@ -548,6 +551,41 @@ class KeyBuilder:
             fix=scope_writes.SCOPE_WRITE_FIX,
         )
         return MissReason(MissKind.SCOPE_WRITE, reason)
+
+    def _lazy_loads(self, spec: CachedFunction, functions: list, held: list | None) -> MissReason | None:
+        """Why a call whose code loads a global lazily runs uncached, or
+        None when every such global holds a value no load of it can replace
+        (`lazy_init`). The call is then keyed by those values, and each
+        global with the object it holds goes into *held*, for the check
+        after the body (`CallRunner._refuse_lazy_loads`).
+
+        Unset, the call runs uncached and loads it, as plain Python does: a
+        hit would skip the load and leave it unset. A test cash cannot read
+        without running code of the user's (``not G`` on an instance of
+        their class) runs it uncached for good, warned about once.
+        """
+        for g, name, gate, what in scope_writes.lazy_loads(functions):
+            value = g.get(name, _UNBOUND)
+            verdict = None if value is _UNBOUND else lazy_init.may_load(gate, value, g)
+            if verdict is None and value is not _UNBOUND:
+                self._notices.warn_once(
+                    CashImpurityWarning,
+                    spec.name,
+                    "lazy_unread",
+                    f"@cash.cache on {spec.name}: it loads {what} lazily, and cash cannot tell whether the "
+                    f"value it holds would be loaded again without running code of yours (its truth or "
+                    f"equality), so calls run uncached.",
+                    code="IMPURE-SCOPE-MUTATION",
+                    fix=scope_writes.SCOPE_WRITE_FIX,
+                )
+                return MissReason(MissKind.SCOPE_WRITE, f"it loads {what} lazily and cash cannot read its test")
+            if verdict is not False:
+                return MissReason(
+                    MissKind.SCOPE_WRITE, f"it loads {what} lazily and it was not loaded yet, so the call ran uncached"
+                )
+            if held is not None:
+                held.append((g, name, value, what))
+        return None
 
     def split_for_key(self, spec: CachedFunction, args: tuple, kwargs: dict) -> _KeyCopies | None:
         """`split_for_key` with this cache's registered hashers."""
@@ -588,7 +626,8 @@ class KeyBuilder:
         traced = needs_trace or (code_trace.on() and not coroutine)
         if self._hands_a_state_changing_callable(spec, args, kwargs):
             return Unkeyable(_HANDED), {}, {}
-        scope_write = self._rebinds_its_scope(spec)
+        lazy: list = []
+        scope_write = self._rebinds_its_scope(spec, lazy)
         if scope_write is not None:
             return Unkeyable(scope_write), {}, {}
         ledger: dict = {}
@@ -643,7 +682,7 @@ class KeyBuilder:
             # An import of a module not loaded yet alone, with no trace: the
             # call is keyed, and not stored when it loads the module
             # (`CallRunner._loaded_unread`).
-        built = built._replace(folded_code=folded, unread=unread, trace_for_unread=for_unread)
+        built = built._replace(folded_code=folded, unread=unread, trace_for_unread=for_unread, lazy_loads=tuple(lazy))
         if ledger:
             slot = (func_name, built.state_hash)
             if not self._misses.has_ledger(slot):
@@ -1858,6 +1897,7 @@ class CallRunner:
         call.traced, call.needs_trace = built.traced, built.needs_trace
         call.narrowed = built.narrowed
         call.folded_code = built.folded_code
+        call.lazy_loads = built.lazy_loads
         call.key_digests = built.digests
         call.unread = built.unread
         call.trace_for_unread = built.trace_for_unread
@@ -2992,6 +3032,8 @@ class CallRunner:
             refusal = self._refuse_registries(spec, run)
         if refusal is None:
             refusal = self._refuse_class_writes(spec, run)
+        if refusal is None:
+            refusal = self._refuse_lazy_loads(call)
         if refusal is None and args_left and shared:
             # A hit writes the arguments back and hands the result back as a
             # copy, which no longer shares their memory as the call's did.
@@ -3488,6 +3530,17 @@ class CallRunner:
     def _untraced(self, spec: CachedFunction, call: Call, why: str, res: Any) -> Any:
         """Hand back *res* of a traced call that cannot be stored."""
         return self._unstored(spec, call, self._refuse_untraced(spec, why), res)
+
+    @staticmethod
+    def _refuse_lazy_loads(call: Call) -> str | None:
+        """Why a call is not stored whose lazily loaded global is bound to
+        another object than the key read (`lazy_init`): its code cannot load
+        it, so something cash does not read rebound it, or another thread
+        did, and the result may stand for neither value."""
+        for g, name, value, what in call.lazy_loads:
+            if g.get(name, _UNBOUND) is not value:
+                return f"{what} was bound to another object while it ran"
+        return None
 
     def _unstored(self, spec: CachedFunction, call: Call, refusal: str, res: Any) -> Any:
         """Hand back *res* of a call that is not stored, for *refusal*."""
