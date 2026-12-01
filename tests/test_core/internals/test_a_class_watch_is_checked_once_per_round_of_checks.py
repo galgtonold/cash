@@ -61,7 +61,9 @@ def full_checks(monkeypatch):
 
 
 def test_within_a_round_a_watch_that_held_is_not_read_again(mod, full_checks):
-    proof = class_memo.proof_for(mod.First, "digest")
+    # Asked until a scan gives a watch: another thread of the worker may
+    # move the world while the class is first scanned (`_proof`).
+    proof = _proof(mod.First)
     assert proof is not None
     del full_checks[:]
     with hit_memo.probe_round():
