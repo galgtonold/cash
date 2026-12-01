@@ -253,6 +253,7 @@ class BodyRun:
         "rng_unsure",
         "env_reads",
         "lib_reads",
+        "looked_up",
         "warned",
         "args_before",
         "args_reads",

@@ -91,7 +91,10 @@ property of a settings class's metaclass; pandas' options; through a
 sklearn's defaults), the value of a `ContextVar` (NumPy's print options, one of
 yours), NumPy's error handling and `decimal`'s context, what a getter of a
 process setting answers (`sys.getrecursionlimit()`, the count
-`atexit._ncallbacks()` gives), and an attribute of a
+`atexit._ncallbacks()` gives), an object the body finds by a lookup as it runs, with its state
+(`logging.getLogger("app")`, which a later `setLevel` changes, or
+`logging.root`: what a call of your code returns, or a module attribute it
+reads, when it pickles as the lookup that finds it), and an attribute of a
 library's class a method of it reads off `self` or `cls` (`Model.scale = 5`
 set by your script before the call): an atom, an enum member or a tuple of
 them (a list, dict or set on a class is left out, most often a cache its
@@ -103,7 +106,8 @@ except one the call had read itself before and then changed around it
 (sklearn's `_fit_context`, which runs a `fit` inside
 `config_context(skip_parameter_validation=True)` and puts it back), which
 is checked on the value the call entered with. A `ContextVar` holding something
-other than plain data cannot be compared, and the call runs uncached with a
+other than plain data, or an object found by a lookup that cannot be read,
+cannot be compared, and the call runs uncached with a
 [`KEY-LIBRARY-STATE-UNREAD`](../warnings.md#key-library-state-unread)
 warning. Not seen: a setting held as an object or a function (a formatter
 callback), one read through a method (`options.get("x")`), and anything with `CASH_TRACE=0` or in a

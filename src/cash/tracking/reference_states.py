@@ -19,13 +19,24 @@ from __future__ import annotations
 import base64
 import contextlib
 import contextvars
+import types
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from .. import kept_state
 from ..value_hash import HASH_ERRORS, held_by_reference, known_by_reference, recipes_met
 
-__all__ = ["changed", "for_call", "known_states", "moved", "moved_in_statement", "running", "states"]
+__all__ = [
+    "changed",
+    "describe_key",
+    "finds_code",
+    "for_call",
+    "known_states",
+    "moved",
+    "moved_in_statement",
+    "running",
+    "states",
+]
 
 #: The key of an object no recipe could be written for: it is not found
 #: again, and the entry is never served.
@@ -118,6 +129,35 @@ def moved_in_statement() -> list[str]:
     a hit of that call would not change again."""
     current = _RUNNING.get()
     return moved(current[0]) if current is not None and current[0] else []
+
+
+def finds_code(key: str) -> bool:
+    """Does recipe key *key* (`states`) find code: a function, a class, a
+    module, or another callable found by its qualified name (a NumPy
+    ufunc)? Read through a module (``np.sum``), it stands by reference as
+    a logger does, but holds no state a result comes of: a key holds code
+    by its source or its library's version."""
+    if key == UNFINDABLE:
+        return False
+    try:
+        recipe = base64.b64decode(key)
+        obj = kept_state.find_by_recipe(recipe)
+    except Exception:  # noqa: BLE001 - fails closed: not found again, so not taken for code
+        return False
+    if isinstance(obj, (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType, types.MethodType)):
+        return True
+    try:
+        reduced = obj.__reduce_ex__(4)
+    except Exception:  # noqa: BLE001 - fails closed: not taken for code
+        return False
+    return isinstance(reduced, str) and callable(obj)
+
+
+def describe_key(key: str) -> str:
+    """What the object recipe key *key* (`states`) finds, for a miss reason."""
+    if key == UNFINDABLE:
+        return "an object pickled by reference in a way cash cannot find again"
+    return _describe_recipe(base64.b64decode(key))
 
 
 def _key(recipe: bytes | None) -> str:

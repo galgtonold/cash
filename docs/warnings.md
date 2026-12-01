@@ -1361,7 +1361,7 @@ Something the result depends on may not be in the cache key. Every code here sta
 | [KEY-HELPERS-UNWALKABLE](#key-helpers-unwalkable) | both | the code a function runs cannot all be found; not cached |
 | [KEY-INSTANCE-STATE](#key-instance-state) | decorator | a bound method's instance cannot be hashed |
 | [KEY-ITERATOR-CONSUMED](#key-iterator-consumed) | decorator | a registered hasher read an iterator argument; the call ran uncached |
-| [KEY-LIBRARY-STATE-UNREAD](#key-library-state-unread) | decorator | the body read a library setting or a `ContextVar` whose value cannot be compared; not cached |
+| [KEY-LIBRARY-STATE-UNREAD](#key-library-state-unread) | decorator | the body read a library setting, a `ContextVar` or an object found by a lookup whose value cannot be compared; not cached |
 | [KEY-LIBRARY-STATE-UNSEEN](#key-library-state-unseen) | both | with `CASH_TRACE=0`, for a coroutine or a returned iterator, a changed library setting is not detected; said once per process |
 | [KEY-LIBRARY-VALUE-UNREAD](#key-library-value-unread) | both | a value set on a library's module is too big to look through for an iterator; code reading it runs every time |
 | [KEY-MEMO-BEFORE-IMPORT](#key-memo-before-import) | both | a `functools` memo already held results when cash was imported |
@@ -1762,10 +1762,11 @@ setting kept outside its arguments: a `ContextVar`, or a library's settings
 object. cash records such reads as the body runs
 and checks each again before it serves the entry: `sc.settings.n_jobs`,
 `sklearn.set_config(...)`, `pd.set_option(...)`, NumPy's print options and
-error handling, `decimal`'s context, a `ContextVar` of yours. This one holds
-a value that is not plain data (numbers, strings, enums, and lists, tuples,
-sets and dicts of them), so cash cannot tell whether a later call sees the
-same value.
+error handling, `decimal`'s context, a `ContextVar` of yours, a logger the
+body looked up by its name. This one holds a value that is not plain data
+(numbers, strings, enums, and lists, tuples, sets and dicts of them), or an
+object the body found by a lookup could not be read, so cash cannot tell
+whether a later call sees the same value.
 
 **Why it matters.** Nothing is wrong with the results. The call is not
 stored, so it costs its full time on every run.
@@ -1781,7 +1782,10 @@ for the object), or pass the value in as an argument.
 
 **What happened.** A cached call was stored, and its body ran unrecorded:
 with `CASH_TRACE=0`, as a coroutine, or returning an
-iterator whose code runs after the call. Only a recorded body has the
+iterator whose code runs after the call. Or, for a function, what its body
+finds by a lookup (a logger by its name) could not be watched, as the
+`sys.monitoring` tool ids cash would take for it (5 and 2) are held by other
+tools. Only a recorded body has the
 library settings it read checked before a hit is served (see
 [KEY-LIBRARY-STATE-UNREAD](#key-library-state-unread)). In a notebook, the
 same for a statement that reads a library's object (an imported class, a

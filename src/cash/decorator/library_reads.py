@@ -72,6 +72,17 @@ makes of a set in the order each process hashes it. What is kept:
     the call reached (``atexit._ncallbacks``, ``sys.getrecursionlimit``:
     `_GETTER_SPECIALS`).
 
+``("r", "", recipe, digest)``
+    an object pickled by reference that the body found by a lookup as it
+    ran (`lookups_seen.watching_call`): what a call returns
+    (``logging.getLogger('app')``, which pickles as that call) or a
+    module's attribute (``logging.root``), with the state it had when
+    found. *recipe* finds it again (`reference_states`): a lookup serves
+    the entry only while what it finds digests the same, so
+    ``logging.getLogger('app').level`` is read under the level set now.
+    One that could not be read keeps the call from being stored
+    (`with_looked_up`).
+
 A chain passing a per-thread holder (``threading.local``) reads its
 attribute as the thread reading it sees it, in its per-thread ``__dict__``:
 scikit-learn's ``_threadlocal.global_config``, which ``set_config`` and
@@ -88,7 +99,8 @@ caches it fills lazily too (numba's types cache their ``str``), and a new
 process, which has not filled them yet, would never be served. A ``ContextVar`` holding a
 value that is not plain data cannot be checked: the call is not stored
 (`build` says why), and runs with a warning. The standard library's own
-module state is not followed, except ``decimal``'s context.
+module state is not followed, except the specials above and an object
+found by a lookup (``"r"``).
 
 Names the code that ran binds itself (``global _cache; _cache = ...``) are
 left out: what the call set, a hit would find set the same.
@@ -127,6 +139,7 @@ __all__ = [
     "note_served",
     "reaches_library",
     "read_before",
+    "with_looked_up",
 ]
 
 _MISSING = object()
@@ -1002,7 +1015,7 @@ class _Check:
 
     def __init__(self, item: Any) -> None:
         self.kind, self.module, self.dotted, self.fp = item
-        chain, _sep, keys = self.dotted.partition(_KEYS)
+        chain, _sep, keys = ("", "", "") if self.kind == "r" else self.dotted.partition(_KEYS)
         self.names = tuple(chain.split(".")) if chain else ()
         #: The entry of the dict *names* ends on that the item reads.
         self.path: tuple[str, ...] = tuple(json.loads(keys)) if keys else ()
@@ -1019,6 +1032,10 @@ class _Check:
         kind = self.kind
         if kind == "s":
             return _SPECIALS[self.module]() == self.fp
+        if kind == "r":
+            from ..tracking import reference_states
+
+            return reference_states.changed({self.dotted: self.fp}) is None
         if kind == "a" and not self.path:
             # An attribute the call made on a per-thread holder: holds
             # while this thread has none yet, as the call found it.
@@ -1070,6 +1087,10 @@ class _Check:
         return True
 
     def text(self) -> str:
+        if self.kind == "r":
+            from ..tracking import reference_states
+
+            return reference_states.describe_key(self.dotted)
         if self.kind == "s":
             if self.module in _SPECIAL_TOPS:
                 return f"{self.module}'s {'error handling' if self.module == 'numpy' else 'context'}"
@@ -1841,7 +1862,44 @@ _HEAPTYPE = 1 << 9
 
 def note_served(items: Iterable[Any]) -> None:
     """An entry was served inside the bodies being recorded: what its run
-    read, they read too."""
+    read, they read too; and a statement being watched around it, the
+    objects it found by a lookup (``"r"``)."""
     from . import code_trace
 
-    code_trace.note_library_items(list(map(tuple, items)))
+    items = list(map(tuple, items))
+    code_trace.note_library_items(items)
+    found = {item[2]: item[3] for item in items if item[0] == "r"}
+    if found:
+        from ..tracking import lookups_seen
+
+        lookups_seen.note(found)
+
+
+def with_looked_up(
+    lib_reads: tuple[list[tuple] | None, str | None], looked_up: Mapping[str, str] | None
+) -> tuple[list[tuple] | None, str | None]:
+    """*lib_reads* (`build`'s answer) with the objects pickled by reference
+    a body found by a lookup (*looked_up*, `lookups_seen.watching_call`) as
+    ``"r"`` items, code read through a module (``np.sum``) left out
+    (`reference_states.finds_code`); or why the call cannot be stored, when
+    one could not be read or found again (`lookups_seen.UNSEEN`). None or
+    empty: nothing to add."""
+    if not looked_up:
+        return lib_reads
+    items, why = lib_reads
+    if why is not None:
+        return lib_reads
+    from ..tracking import lookups_seen, reference_states
+
+    added = set(items or ())
+    for key, digest in looked_up.items():
+        if key == lookups_seen.UNSEEN or not digest or digest == reference_states.UNFINDABLE:
+            return None, (
+                "an object it found by a lookup as it ran (such as a logger by its name) could not be read, "
+                "or there were too many to read in time, so a change to it could not be seen"
+            )
+        if not reference_states.finds_code(key):
+            added.add(("r", "", key, digest))
+    if len(added) > _MAX_ITEMS:
+        return None, f"it read more than {_MAX_ITEMS} library settings, too many to check on every lookup"
+    return sorted(added), None

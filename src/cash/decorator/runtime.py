@@ -47,7 +47,7 @@ from ..handed_digests import claim as claim_handed_digests
 from ..loaded_code import code_objects_of
 from ..mutation_fingerprint import mutation_fingerprint
 from ..pint_values import BUILD_DIGESTS as PINT_DIGESTS
-from ..tracking import process_registries
+from ..tracking import lookups_seen, process_registries
 from ..tracking.env_reads import environment_digests, environment_unchanged, note_reads
 from ..tracking.env_reads import recording as recording_env_reads
 from ..tracking.file_tracker import FileAccessTracker
@@ -378,6 +378,20 @@ def _resolution_of(
 
 def decorator_key(func_name: str, state_hash: str, dynamic_hash: str, args_hash: str) -> str:
     return f"{func_name}:{state_hash}:{dynamic_hash}:{args_hash}"
+
+
+@contextlib.contextmanager
+def _watching_lookups(func: Callable, traced: bool) -> Iterator[dict[str, str] | None]:
+    """Within it, a miss's body runs: yields what it found by a lookup
+    (`lookups_seen.watching_call`), None when that cannot be seen here. A
+    call whose body is not recorded (``CASH_TRACE=0``, a coroutine) is
+    left to what says no setting it read is checked
+    (`CallRunner._warn_settings_unseen`)."""
+    if not traced:
+        yield {}
+        return
+    with lookups_seen.watching_call(func) as found:
+        yield found
 
 
 def _ledger_moved(before: dict, after: dict | None, watch: Any) -> bool:
@@ -2874,7 +2888,11 @@ class CallRunner:
             try:
                 self._files.track_declared_files(run.tracker, spec)
                 self._files.track_scanned_files(run.tracker, args, kwargs)
-                with recording_env_reads() as run.env_reads, warning_state.recording() as run.warned:
+                with (
+                    recording_env_reads() as run.env_reads,
+                    warning_state.recording() as run.warned,
+                    _watching_lookups(func, call.traced) as run.looked_up,
+                ):
                     if waiver_trace is not None:
                         waiver_trace.begin()
                     try:
@@ -2923,6 +2941,9 @@ class CallRunner:
                 if unit is not None
                 else (None, None)
             )
+            run.lib_reads = library_reads.with_looked_up(run.lib_reads, run.looked_up)
+            if run.looked_up is None:
+                self._warn_lookups_unseen(func_name)
             run.body_seconds = max(0.0, body_t1 - body_t0 - run.tracker.read_hash_seconds - nested[0])
             run.saves_seconds = run.body_seconds / max(threads_at_start, THREADS_IN_CALLS[0], 1)
             run.first_call = self._calls.credit.body_ran(func_name, run.saves_seconds)
@@ -3529,6 +3550,22 @@ class CallRunner:
             "the value in as an argument.",
         )
         return why
+
+    def _warn_lookups_unseen(self, func_name: str) -> None:
+        """Say once that what a body finds by a lookup (a logger by its
+        name) is not checked here: the monitoring tool ids it would take
+        are held by other tools (`lookups_seen.available`)."""
+        self._notices.warn_once(
+            CashImpurityWarning,
+            func_name,
+            "lookups_unseen",
+            f"{func_name}: cash cannot watch what a call finds by a lookup as it runs (the sys.monitoring "
+            "tool ids 5 and 2 are taken), so an object found by its name, such as a logger in "
+            "`logging.getLogger('app').level`, is not checked: once it changes, a later call may be served "
+            "a result made under the old state. Said once per function.",
+            code="KEY-LIBRARY-STATE-UNSEEN",
+            fix="pass the value in as an argument, or free the monitoring tool ids 5 or 2.",
+        )
 
     def _warn_settings_unseen(self, func: Callable, func_name: str) -> None:
         """Say once a process that a call stored without its body recorded

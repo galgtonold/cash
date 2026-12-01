@@ -49,7 +49,7 @@ from ..install_paths import is_cash_path, is_user_path
 from ..value_hash import note_known_by_reference, recipes_met
 from .process_registries import importing
 
-__all__ = ["available", "collecting", "note", "watching"]
+__all__ = ["available", "collecting", "note", "watching", "watching_call"]
 
 _logger = logging.getLogger(__name__)
 
@@ -120,9 +120,22 @@ class _Watch:
         self.budget = ANALYSIS_BUDGET_FLOOR_S
         self.noting = 0.0
         self.past_budget = False
+        #: A watch `watching_call` opened for decorated calls, shared by
+        #: those running at once (on any thread): how many run in it, and
+        #: whether the last of them left while a statement's watch stood
+        #: in front of it (`watching` then closes it). The globals of the
+        #: code it arms are keyed with the call: only what code reads
+        #: through a module of them is noted (`_note_globals`).
+        self.shared = False
+        self.users = 0
+        self.ended = False
 
 
 _ACTIVE: _Watch | None = None
+#: How many times a statement's watch was put in front of the active one,
+#: or taken away: a decorated call that saw it move as it ran
+#: (`watching_call`) did not see all it found.
+_SWAPS = 0
 #: The key and digest of what could not be seen: no recipe finds it, and an
 #: entry holding it is never served (`reference_states.UNFINDABLE`).
 UNSEEN = ""
@@ -281,7 +294,7 @@ def watching(
     here (`available`). Noting them may take *budget* CPU seconds, the
     statement's analysis budget: past it, it is never served
     (NOTEBOOK-ANALYSIS-BUDGET)."""
-    global _ACTIVE, _UNWATCHED
+    global _ACTIVE, _UNWATCHED, _SWAPS
     if not _install():
         # Said once, by the first statement that may find one (`arm`).
         _UNWATCHED += 1
@@ -295,6 +308,7 @@ def watching(
     watch.budget = budget
     with _LOCK:
         outer, _ACTIVE = _ACTIVE, watch
+        _SWAPS += 1
     try:
         for fn in functions:
             if type(fn) is types.FunctionType and _is_users(fn.__code__):
@@ -310,14 +324,78 @@ def watching(
     finally:
         with _LOCK:
             _ACTIVE = outer
+            _SWAPS += 1
             if not _ours():
                 # The id was freed as it ran: what it found since is unseen.
                 watch.collectors[0][UNSEEN] = UNSEEN
             _disarm(watch)
+            if outer is not None and outer.ended:
+                # The decorated calls it stood in front of are done.
+                _ACTIVE = None
+                _disarm(outer)
     for read in watch.too_big:
         _warn_too_big(read)
     if watch.past_budget:
         _warn_past_budget(watch)
+
+
+@contextlib.contextmanager
+def watching_call(fn: Any) -> Iterator[dict[str, str] | None]:
+    """Within it, the body of a decorated call to *fn* runs: yields the
+    ``{recipe key: digest}`` of each object pickled by reference it found
+    by a lookup -- what a call of its code returns
+    (``logging.getLogger('app')``), or a module's attribute its code reads
+    (``logging.root``) -- with its state when first found, as `watching`
+    does for a statement. A global of its own is left out: the key holds
+    it. None when nothing can be seen here (`available`).
+
+    Decorated calls running at once, on any thread, share one watch: each
+    collects what is found while it runs, which only adds checks to
+    another's. Inside a statement being watched, the statement's watch
+    collects for it as for a kept call (`collecting`). One that saw a
+    statement's watch come or go as it ran, or the budget for noting run
+    out (`_note_object`), holds `UNSEEN`: what it found is not all known."""
+    global _ACTIVE
+    if not available():
+        yield None
+        return
+    with _LOCK:
+        watch = _ACTIVE
+        if watch is None:
+            watch = _ACTIVE = _Watch()
+            watch.shared = True
+            for code in list(_RETURNERS):
+                _set(watch, code, _RETURN)
+        if watch.shared and watch.past_budget:
+            # Each call has the budget to itself: the calls open when it
+            # ran out hold `UNSEEN` already (`_note_object`).
+            watch.past_budget = False
+            watch.noting = 0.0
+        watch.users += 1
+        swaps = _SWAPS
+        found: dict[str, str] = {}
+        if watch.past_budget:
+            found[UNSEEN] = UNSEEN
+        watch.collectors.append(found)
+    try:
+        func = fn.__func__ if type(fn) is _METHOD else fn
+        if type(func) is _FUNCTION and not _is_cash(func.__code__):
+            _arm_users(watch, func.__code__, func.__globals__)
+        yield found
+    finally:
+        with _LOCK:
+            watch.collectors[:] = [held for held in watch.collectors if held is not found]
+            watch.users -= 1
+            if _SWAPS != swaps or not _ours():
+                found[UNSEEN] = UNSEEN
+            if watch.shared and watch.users == 0:
+                if _ACTIVE is watch:
+                    _ACTIVE = None
+                    _disarm(watch)
+                else:
+                    # A statement's watch stands in front of it: closed
+                    # when that one ends (`watching`).
+                    watch.ended = True
 
 
 def arm(units: list[types.CodeType], namespace: Mapping[str, Any]) -> None:
@@ -423,7 +501,7 @@ def _note_reads(code: types.CodeType, namespace: Mapping[str, Any]) -> None:
         watch = _ACTIVE
         while pending:
             code, namespace = pending.pop()
-            _note_globals(code, namespace, watch is not None and namespace is watch.user_ns)
+            _note_globals(code, namespace, watch is not None and (watch.shared or namespace is watch.user_ns))
     except Exception:  # noqa: BLE001 - whatever reading them raises: never served
         _unreadable()
     finally:
