@@ -873,6 +873,10 @@ _XDIST_WORKER = bool(os.environ.get("PYTEST_XDIST_WORKER"))
 def pytest_configure(config):
     """Configure pytest with custom markers."""
     _CONFIG[:] = [config]
+    from tests import _timeout_phases
+
+    if not config.pluginmanager.is_registered(_timeout_phases):
+        config.pluginmanager.register(_timeout_phases, "cash-timeout-phases")
     _STALL_WATCHDOG.start()
     _temp_files_under_basetemp(config)
     # A hint's own error is a debug line in a session; here it is a warning,
@@ -1046,15 +1050,24 @@ def pytest_runtest_teardown(item, nextitem):
         _between_tests.forget_test_instance(item)
 
 
-def pytest_runtest_logfinish(nodeid, location):
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
     """Drop what the test left in the process that no later test needs
     (tests/_between_tests.py): a worker's heap otherwise grows by ~100
-    objects a test, and every heap read cash makes slows down with it."""
+    objects a test, and every heap read cash makes slows down with it.
+
+    Done around the whole protocol, after pytest-timeout has stopped the
+    test's timer: in ``pytest_runtest_logfinish`` it ran on the test's own
+    time, and on a macOS CI job the timeout of a test that ran long went off
+    in ``memo.clear()`` there, outside any phase, and ended the worker
+    (tests/_timeout_phases.py)."""
+    result = yield
     _between_tests.forget_cash_memos()
     _between_tests.forget_ipython_outputs()
     _between_tests.forget_dead_cash_exit_work()
     if _XDIST_WORKER and _CONFIG:
         _between_tests.forget_passed_reports(_CONFIG[0])
+    return result
 
 
 def pytest_terminal_summary(terminalreporter):
