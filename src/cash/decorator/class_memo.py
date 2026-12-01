@@ -27,6 +27,10 @@ when it asked for no cached function's state (`Capture.callee_states`),
 which is that function's whole world and no part of the watch; the digest
 a trace names is not.
 
+A class is first scanned in the second key build that meets it
+(`_Proof.due`): one met once in a process -- a script's single call -- would
+pay the watch and never be served by it.
+
 A world that keeps moving would be scanned on every call for nothing: a
 class whose proof broke before it served is scanned again only after a
 doubling number of calls, as the state memo backs off (`_Proof`).
@@ -113,6 +117,7 @@ class _Proof:
         "cells",
         "family",
         "gen",
+        "met",
         "outside",
         "reaches_cached",
         "served",
@@ -143,6 +148,9 @@ class _Proof:
         self.served = 0
         self.skipped = 0
         self.backoff = 0
+        #: Rounds of checks (key builds) that met the class before its
+        #: first scan (`due`).
+        self.met = 0
 
     @property
     def cls(self) -> type | None:
@@ -173,6 +181,24 @@ class _Proof:
         if seen is not None:
             seen[mark] = (self.stamp, self.world, self.gen)
         return True
+
+    def due(self) -> bool:
+        """Is a first scan worth its cost: the class was met in an earlier
+        round of checks (`hit_memo.probe_round`) too. A watch costs several
+        folds of the class, and serves only a later build: a class met in
+        one key build of a process (the first call of a script, NiMARE's
+        ``_fit`` once per estimator) is folded as without the memo. Outside
+        a round, or once scanned, always."""
+        if self.stamp:
+            return True
+        seen = hit_memo.round_checks()
+        if seen is None:
+            return True
+        mark = ("met", id(self))
+        if mark not in seen:
+            seen[mark] = True
+            self.met += 1
+        return self.met > 1
 
     def scan(self, reports: Callable[[], Any]) -> bool:
         """Watch the class now, when due; True when it is watched at the
@@ -279,6 +305,8 @@ def proof_for(cls: type, purpose: str, reports: Callable[[], Any] = tuple, calle
         _proofs[key] = proof
     if proof.holds():
         return proof
+    if not proof.due():
+        return None
     return proof if proof.scan(reports) and proof.holds() else None
 
 
