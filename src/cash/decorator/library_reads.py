@@ -67,10 +67,12 @@ makes of a set in the order each process hashes it. What is kept:
 ``("s", name, "", fingerprint)``
     state kept in C that no chain reaches: NumPy's error handling
     (``np.errstate``, ``np.seterr``) for a call that reached NumPy,
-    ``decimal``'s context for one that reached ``decimal``; or, by the
-    getter's name, the answer of a getter in C of a process-wide setting
-    the call reached (``atexit._ncallbacks``, ``sys.getrecursionlimit``:
-    `_GETTER_SPECIALS`).
+    ``decimal``'s context for one that reached ``decimal``, the locale for
+    one that reached ``locale``; or the answer of a getter in C of a
+    process-wide setting the call reached (``atexit._ncallbacks``,
+    ``sys.getrecursionlimit``, ``socket.getdefaulttimeout``,
+    ``time.strftime`` by the time zone: `_GETTERS`). One that cannot be
+    read here (the umask, off Linux) keeps the call from being stored.
 
 ``("r", "", recipe, digest)``
     an object pickled by reference that the body found by a lookup as it
@@ -620,33 +622,161 @@ def _decimal_state() -> str:
 
 _SPECIALS = {"numpy": _numpy_state, "decimal": _decimal_state}
 
-#: ``id(getter) -> (getter, its special)``: functions in C that answer with
-#: a process-wide setting a call can change (`process_registries` counts
-#: each as a registry): ``atexit._ncallbacks()``, ``sys.getrecursionlimit()``.
-#: No chain reaches what they read, so a call reaching one keeps its answer
-#: as a special, by the getter's name: a body returning the count of
-#: ``atexit`` callbacks was served the count of the run that stored it, after
-#: a cell had registered another.
+
+def _module_now(name: str) -> Any:
+    """Module *name*, imported when it is not yet: a special is read on a
+    lookup in a process that may not have imported it."""
+    return sys.modules.get(name) or importlib.import_module(name)
+
+
+def _answer(module: str, name: str) -> Any:
+    """A special reading what getter *name* of *module* answers, called
+    with no argument."""
+    return lambda: repr(getattr(_module_now(module), name)())
+
+
+def _handler_name(handler: Any) -> str:
+    """A signal handler as the same in another process: a default (an
+    int, ``SIG_DFL``) by its value, a function by its qualified name."""
+    if handler is None or type(handler) is int or isinstance(handler, enum.Enum):
+        return repr(int(handler)) if handler is not None else "None"
+    return f"{plain_getattr(handler, '__module__', '?')}.{plain_getattr(handler, '__qualname__', '?')}"
+
+
+def _signal_handlers() -> str:
+    signal = _module_now("signal")
+    found = []
+    for signum in sorted(signal.valid_signals()):
+        try:
+            found.append((int(signum), _handler_name(signal.getsignal(signum))))
+        except (OSError, ValueError):
+            continue
+    return repr(found)
+
+
+def _resource_limits() -> str:
+    resource = _module_now("resource")
+    found = []
+    for name in sorted(n for n in dir(resource) if n.startswith("RLIMIT_")):
+        try:
+            found.append((name, resource.getrlimit(getattr(resource, name))))
+        except (OSError, ValueError):
+            continue
+    return repr(found)
+
+
+def _locale_state() -> str:
+    """Every category's locale, as ``setlocale(LC_ALL)`` asks: what
+    ``locale.getlocale``, ``localeconv``, ``strxfrm``, ``atof`` and
+    ``format_string`` answer by."""
+    mod = loaded_module("_locale")
+    if mod is None:
+        return "absent"
+    return repr(mod.setlocale(mod.LC_ALL))
+
+
+def _time_zone() -> str:
+    """The zone ``time.tzset`` last read from ``TZ``, and the ``LC_TIME``
+    locale: what ``time.localtime``, ``mktime``, ``ctime`` and
+    ``strftime`` answer by."""
+    time = _module_now("time")
+    mod = loaded_module("_locale")
+    names = mod.setlocale(mod.LC_TIME) if mod is not None else "absent"
+    return repr((time.timezone, time.altzone, time.daylight, time.tzname, names))
+
+
+def _umask() -> str | None:
+    """The process's umask, read without setting it (``/proc/self/status``,
+    Linux); None where it cannot be: ``os.umask`` sets one to answer the
+    one it replaced, so a call reaching it is not stored (`build`)."""
+    from ..tracking.tracker_context import untracked
+
+    try:
+        with untracked(), open("/proc/self/status", encoding="ascii", errors="replace") as status:
+            for line in status:
+                if line.startswith("Umask:"):
+                    return line.split()[1]
+    except OSError:
+        return None
+    return None
+
+
+#: The getters of process-wide settings kept in C that no chain reaches
+#: (`process_registries` counts some as registries): ``(module, name)`` ->
+#: the special a call reaching one keeps, with its answer, by the getter's
+#: dotted name unless named here. A body returning
+#: ``atexit._ncallbacks()`` was served the count of the run that stored it,
+#: after a cell had registered another; ``socket.getdefaulttimeout()``,
+#: ``gc.get_threshold()``, ``threading.stack_size()`` or
+#: ``resource.getrlimit(...)`` the setting of the run before. Settings fixed
+#: for the life of a process (``sys.getdefaultencoding``,
+#: ``sys.getfilesystemencoding``, ``sys.flags``) are not here, nor what a
+#: chain reaches (``warnings.filters``) or another special reads (NumPy's
+#: ``geterr``, ``decimal.getcontext``).
+_GETTERS: dict[tuple[str, str], str] = {
+    ("atexit", "_ncallbacks"): "atexit._ncallbacks",
+    ("sys", "getrecursionlimit"): "sys.getrecursionlimit",
+    ("sys", "getswitchinterval"): "sys.getswitchinterval",
+    ("sys", "get_int_max_str_digits"): "sys.get_int_max_str_digits",
+    ("sys", "getdlopenflags"): "sys.getdlopenflags",
+    ("sys", "get_coroutine_origin_tracking_depth"): "sys.get_coroutine_origin_tracking_depth",
+    ("gc", "get_threshold"): "gc.get_threshold",
+    ("gc", "isenabled"): "gc.isenabled",
+    ("socket", "getdefaulttimeout"): "socket.getdefaulttimeout",
+    ("_socket", "getdefaulttimeout"): "socket.getdefaulttimeout",
+    ("threading", "stack_size"): "threading.stack_size",
+    ("_thread", "stack_size"): "threading.stack_size",
+    ("signal", "getsignal"): "signal handlers",
+    ("resource", "getrlimit"): "resource limits",
+    ("os", "umask"): "os.umask",
+    ("time", "localtime"): "time zone",
+    ("time", "mktime"): "time zone",
+    ("time", "ctime"): "time zone",
+    ("time", "strftime"): "time zone",
+}
+_SPECIALS.update(
+    {
+        dotted: _answer(*dotted.split("."))
+        for dotted in set(_GETTERS.values())
+        if "." in dotted and " " not in dotted and dotted != "os.umask"
+    }
+)
+_SPECIALS.update(
+    {
+        "signal handlers": _signal_handlers,
+        "resource limits": _resource_limits,
+        "time zone": _time_zone,
+        "os.umask": _umask,
+        "locale": _locale_state,
+    }
+)
+#: How a special that is not a library's is named in a miss reason.
+_SPECIAL_TEXT = {
+    "signal handlers": "the signal handlers",
+    "resource limits": "the process's resource limits",
+    "time zone": "the time zone and the time locale",
+    "os.umask": "the umask",
+    "locale": "the locale",
+}
+#: ``id(getter) -> (getter, its special)``, for each module of `_GETTERS`
+#: loaded so far (`_getter_special`), and ``len(sys.modules)`` when filled.
 _GETTER_SPECIALS: dict[int, tuple[Any, str]] = {}
-for _module, _name in (
-    ("atexit", "_ncallbacks"),
-    ("sys", "getrecursionlimit"),
-    ("sys", "getswitchinterval"),
-    ("sys", "get_int_max_str_digits"),
-):
-    _getter = getattr(sys.modules.get(_module) or importlib.import_module(_module), _name, None)
-    if _getter is not None:
-        _dotted = f"{_module}.{_name}"
-        _GETTER_SPECIALS[id(_getter)] = (_getter, _dotted)
-        _SPECIALS[_dotted] = lambda getter=_getter: repr(getter())
-del _module, _name, _getter
+_GETTERS_AT = [-1]
 
 
 def _getter_special(root: Any, chain: tuple[str, ...]) -> str | None:
-    """The special of the `_GETTER_SPECIALS` getter *chain* reaches from
-    *root*, the object its first name is bound to: the getter itself
-    (``from sys import getrecursionlimit``) or a module's attribute
+    """The special of the `_GETTERS` getter *chain* reaches from *root*,
+    the object its first name is bound to: the getter itself (``from sys
+    import getrecursionlimit``) or a module's attribute
     (``atexit._ncallbacks``)."""
+    if _GETTERS_AT[0] != len(sys.modules):
+        with _lock:
+            _GETTERS_AT[0] = len(sys.modules)
+            for (module, name), special in _GETTERS.items():
+                mod = sys.modules.get(module)
+                getter = plain_getattr(mod, name, None) if mod is not None else None
+                if getter is not None:
+                    _GETTER_SPECIALS[id(getter)] = (getter, special)
     v = root
     if issubclass(type(root), types.ModuleType) and len(chain) > 1:
         v = root.__dict__.get(chain[1], _MISSING)
@@ -654,7 +784,14 @@ def _getter_special(root: Any, chain: tuple[str, ...]) -> str | None:
     return held[1] if held is not None and held[0] is v else None
 
 
-_SPECIAL_OF = {"numpy": "numpy", "decimal": "decimal", "_decimal": "decimal", "_pydecimal": "decimal"}
+_SPECIAL_OF = {
+    "numpy": "numpy",
+    "decimal": "decimal",
+    "_decimal": "decimal",
+    "_pydecimal": "decimal",
+    "locale": "locale",
+    "_locale": "locale",
+}
 #: The ContextVars whose value is C state a special reads instead.
 _SPECIAL_VARS = {"numpy.ufunc.extobj": "numpy"}
 
@@ -1094,7 +1231,7 @@ class _Check:
         if self.kind == "s":
             if self.module in _SPECIAL_TOPS:
                 return f"{self.module}'s {'error handling' if self.module == 'numpy' else 'context'}"
-            return f"what {self.module}() answers"
+            return _SPECIAL_TEXT.get(self.module) or f"what {self.module}() answers"
         chain = ".".join(self.names)
         keys = " (the keys it holds)" if self.kind == "w" else ""
         return f"{self.module}.{chain}" + "".join(f"[{key!r}]" for key in self.path) + keys
@@ -1818,7 +1955,10 @@ def build(
             places.setdefault(same, item[3])
         items.add(item)
     for name in specials:
-        items.add(("s", name, "", _SPECIALS[name]()))
+        answer = _SPECIALS[name]()
+        if answer is None:
+            return None, f"it read {_SPECIAL_TEXT.get(name, name)}, which cash cannot read here to check on a lookup"
+        items.add(("s", name, "", answer))
     if len(items) > _MAX_ITEMS:
         return None, f"it read more than {_MAX_ITEMS} library settings, too many to check on every lookup"
     return sorted(items), None

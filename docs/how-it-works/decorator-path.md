@@ -89,9 +89,12 @@ property of a settings class's metaclass; pandas' options; through a
 `threading.local`, as the calling thread sees it: sklearn's `set_config` and
 `config_context` dict, and a thread that has not set it yet reading as
 sklearn's defaults), the value of a `ContextVar` (NumPy's print options, one of
-yours), NumPy's error handling and `decimal`'s context, what a getter of a
-process setting answers (`sys.getrecursionlimit()`, the count
-`atexit._ncallbacks()` gives), an object the body finds by a lookup as it runs, with its state
+yours), NumPy's error handling, `decimal`'s context and the locale, what a
+getter of a process setting answers (`sys.getrecursionlimit()`, the count
+`atexit._ncallbacks()` gives, `socket.getdefaulttimeout()`,
+`gc.get_threshold()`, `threading.stack_size()`, a signal handler, a resource
+limit, the umask, the time zone `time.strftime` and `time.localtime` answer
+by), an object the body finds by a lookup as it runs, with its state
 (`logging.getLogger("app")`, which a later `setLevel` changes, or
 `logging.root`: what a call of your code returns, or a module attribute it
 reads, when it pickles as the lookup that finds it), and an attribute of a
@@ -106,8 +109,9 @@ except one the call had read itself before and then changed around it
 (sklearn's `_fit_context`, which runs a `fit` inside
 `config_context(skip_parameter_validation=True)` and puts it back), which
 is checked on the value the call entered with. A `ContextVar` holding something
-other than plain data, or an object found by a lookup that cannot be read,
-cannot be compared, and the call runs uncached with a
+other than plain data, an object found by a lookup that cannot be read, or the
+umask where it cannot be read without setting it cannot be compared, and the
+call runs uncached with a
 [`KEY-LIBRARY-STATE-UNREAD`](../warnings.md#key-library-state-unread)
 warning. Not seen: a setting held as an object or a function (a formatter
 callback), one read through a method (`options.get("x")`), and anything with `CASH_TRACE=0` or in a

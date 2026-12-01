@@ -20,16 +20,27 @@ from __future__ import annotations
 import atexit
 import contextvars
 import decimal
+import gc
 import importlib
+import locale
+import os
+import signal
+import socket
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import types
 import warnings
 from sys import getrecursionlimit
 
 import pytest
+
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None  # type: ignore[assignment]
 
 from cash import Cash, CashImpurityWarning
 from cash.decorator import hit_memo, library_reads, state_memo
@@ -351,6 +362,192 @@ def test_a_process_setting_a_getter_in_c_answers_is_seen(c, path):
     finally:
         sys.setrecursionlimit(saved)
         atexit.unregister(_noop)
+
+
+def _timeout():
+    return socket.getdefaulttimeout()
+
+
+def _gc_threshold():
+    return gc.get_threshold()
+
+
+def _gc_on():
+    return gc.isenabled()
+
+
+def _stack_size():
+    return threading.stack_size()
+
+
+def _coroutine_depth():
+    return sys.get_coroutine_origin_tracking_depth()
+
+
+def _dlopen_flags():
+    return sys.getdlopenflags()
+
+
+def _usr1_handler():
+    return signal.getsignal(signal.SIGUSR1) == signal.SIG_DFL
+
+
+def _open_files():
+    return resource.getrlimit(resource.RLIMIT_NOFILE)
+
+
+def _numeric_locale():
+    return locale.setlocale(locale.LC_NUMERIC)
+
+
+def _hour_at_epoch():
+    return time.strftime("%H", time.localtime(0))
+
+
+def _umask():
+    old = os.umask(0o022)
+    os.umask(old)
+    return old
+
+
+def _on_usr1(*_args):
+    return None
+
+
+def _set_tz(tz):
+    if tz is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = tz
+    time.tzset()
+
+
+def _getter_cases():
+    """name -> (reader, change the setting, put it back)."""
+    cases = {
+        "socket.getdefaulttimeout": (_timeout, lambda: socket.setdefaulttimeout(7.5), socket.getdefaulttimeout()),
+        "gc.get_threshold": (_gc_threshold, lambda: gc.set_threshold(977, 7, 7), gc.get_threshold()),
+        "gc.isenabled": (_gc_on, gc.disable, None),
+        "threading.stack_size": (_stack_size, lambda: threading.stack_size(1 << 21), threading.stack_size()),
+        "sys.get_coroutine_origin_tracking_depth": (
+            _coroutine_depth,
+            lambda: sys.set_coroutine_origin_tracking_depth(3),
+            sys.get_coroutine_origin_tracking_depth(),
+        ),
+    }
+    if hasattr(sys, "getdlopenflags"):
+        cases["sys.getdlopenflags"] = (
+            _dlopen_flags,
+            lambda: sys.setdlopenflags(sys.getdlopenflags() ^ os.RTLD_GLOBAL),
+            sys.getdlopenflags(),
+        )
+    if hasattr(signal, "SIGUSR1"):
+        cases["signal.getsignal"] = (_usr1_handler, lambda: signal.signal(signal.SIGUSR1, _on_usr1), None)
+    if resource is not None:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        cases["resource.getrlimit"] = (
+            _open_files,
+            lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (soft - 1, hard)),
+            (soft, hard),
+        )
+    if hasattr(time, "tzset"):
+        cases["time.strftime"] = (_hour_at_epoch, lambda: _set_tz("Asia/Tokyo"), os.environ.get("TZ"))
+    if os.path.exists("/proc/self/status"):
+        cases["os.umask"] = (_umask, lambda: os.umask(0o077), None)
+    return cases
+
+
+GETTERS = list(_getter_cases())
+
+
+def _put_back(name, saved):
+    if name == "socket.getdefaulttimeout":
+        socket.setdefaulttimeout(saved)
+    elif name == "gc.get_threshold":
+        gc.set_threshold(*saved)
+    elif name == "gc.isenabled":
+        gc.enable()
+    elif name == "threading.stack_size":
+        threading.stack_size(saved)
+    elif name == "sys.get_coroutine_origin_tracking_depth":
+        sys.set_coroutine_origin_tracking_depth(saved)
+    elif name == "sys.getdlopenflags":
+        sys.setdlopenflags(saved)
+    elif name == "signal.getsignal":
+        signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+    elif name == "resource.getrlimit":
+        resource.setrlimit(resource.RLIMIT_NOFILE, saved)
+    elif name == "time.strftime":
+        _set_tz(saved)
+    elif name == "os.umask":
+        os.umask(0o022)
+
+
+@pytest.mark.parametrize("name", GETTERS)
+def test_another_process_setting_a_getter_answers_is_seen(c, path, name):
+    """``socket.setdefaulttimeout``, ``gc.set_threshold``, ``gc.disable``,
+    ``threading.stack_size(n)``, ``sys.setdlopenflags``, a signal handler,
+    a resource limit, the time zone after ``time.tzset`` and the umask are
+    settings of the process that what reads them (a getter in C, or
+    ``time.strftime`` by the zone) answers with, and no chain reaches. A
+    body returning one was served the answer of the run that stored it."""
+    plain, change, saved = _getter_cases()[name]
+    if name == "os.umask":
+        saved = _umask()
+    cached = c.cache(plain)
+    try:
+        _settle(cached, plain, path)
+        change()
+        assert cached() == plain()
+        assert cached() == plain()
+        assert cached.cache_info()["hits"] > 0
+    finally:
+        _put_back(name, saved)
+        if name == "os.umask":
+            os.umask(saved)
+
+
+def test_the_locale_is_seen(c, path):
+    """``locale.setlocale(cat)`` asks the locale of the process, which
+    ``localeconv``, ``strxfrm`` and ``format_string`` answer by."""
+    saved = locale.setlocale(locale.LC_NUMERIC)
+    other = next((n for n in ("C.UTF-8", "C.utf8", "en_US.UTF-8") if n != saved and _can_set(n)), None)
+    if other is None:
+        pytest.skip("no second locale to set")
+    cached = c.cache(_numeric_locale)
+    try:
+        locale.setlocale(locale.LC_NUMERIC, "C")
+        _settle(cached, _numeric_locale, path)
+        locale.setlocale(locale.LC_NUMERIC, other)
+        assert cached() == _numeric_locale() == locale.setlocale(locale.LC_NUMERIC)
+        assert cached.cache_info()["hits"] > 0
+    finally:
+        locale.setlocale(locale.LC_NUMERIC, saved)
+
+
+def _can_set(name):
+    saved = locale.setlocale(locale.LC_NUMERIC)
+    try:
+        locale.setlocale(locale.LC_NUMERIC, name)
+    except locale.Error:
+        return False
+    finally:
+        locale.setlocale(locale.LC_NUMERIC, saved)
+    return True
+
+
+def test_a_umask_that_cannot_be_read_runs_uncached_with_a_warning(c, monkeypatch):
+    """Where the umask cannot be read without setting it (no
+    ``/proc/self/status``), a call reaching ``os.umask`` is not stored, and
+    says why."""
+    monkeypatch.setitem(library_reads._SPECIALS, "os.umask", lambda: None)
+    cached = c.cache(_umask)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        assert cached() == _umask()
+        assert cached() == _umask()
+    assert cached.cache_info()["hits"] == 0
+    assert any("KEY-LIBRARY-STATE-UNREAD" in str(w.message) for w in seen)
 
 
 SCRIPT = """

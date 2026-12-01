@@ -1764,8 +1764,9 @@ and checks each again before it serves the entry: `sc.settings.n_jobs`,
 `sklearn.set_config(...)`, `pd.set_option(...)`, NumPy's print options and
 error handling, `decimal`'s context, a `ContextVar` of yours, a logger the
 body looked up by its name. This one holds a value that is not plain data
-(numbers, strings, enums, and lists, tuples, sets and dicts of them), or an
-object the body found by a lookup could not be read, so cash cannot tell
+(numbers, strings, enums, and lists, tuples, sets and dicts of them), an
+object the body found by a lookup could not be read, or the setting cannot
+be read without changing it (the umask, outside Linux), so cash cannot tell
 whether a later call sees the same value.
 
 **Why it matters.** Nothing is wrong with the results. The call is not
