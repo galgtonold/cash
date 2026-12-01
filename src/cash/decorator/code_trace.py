@@ -2149,6 +2149,8 @@ class _Build:
             return
         if self._class_held(code):
             return
+        if is_pseudo_filename(code.co_filename):
+            raise _Generated(f"it ran {module}.{qn}, which no name of {module} holds")
         raise _Unnamed(f"it ran {module}.{qn}, which no name of {module} holds")
 
     def _class_held(self, code: types.CodeType) -> bool:
@@ -2252,6 +2254,15 @@ _NARROW = "n:"
 class _Unnamed(_Untraceable):
     """Code ran that no name holds, so no item can find it again: the
     trace leaves it out unless the call needs its trace (`_Build`)."""
+
+
+class _Generated(_Unnamed):
+    """`_Unnamed` code compiled from a string while the call ran (numba's
+    compiler runs a ``closure`` it builds with ``exec`` in the jitted
+    function's module, once per compile): a later call may not build it
+    again, so the refusal keeps no verdict (`NoNameHolds`). Kept, it ran
+    NiMARE's ``_fit`` uncached in every later process, whose compiled code
+    numba loaded from its own cache."""
 
 
 class NoNameHolds(str):
@@ -2849,6 +2860,8 @@ def build(
         if why is not None:
             return None, why
         return items, ""
+    except _Generated as e:
+        return None, str(e)
     except _Unnamed as e:
         return None, NoNameHolds(str(e))
     except _Untraceable as e:
