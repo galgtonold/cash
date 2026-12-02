@@ -109,8 +109,15 @@ def test_the_cell_reader_takes_a_stable_fresh_file_without_sleeping(nb, sleeps, 
 
 def test_a_file_written_inside_the_last_tick_is_read_once_the_tick_has_passed(nb, sleeps, monkeypatch):
     """A write in the same tick as the last one could keep every stamp, so
-    a file changed less than a tick ago waits out the rest of the tick."""
+    a file changed less than a tick ago waits out the rest of the tick.
+
+    The reader's clock starts a quarter tick after the change and moves
+    only by the pauses it takes: a slow machine can take longer than a
+    tick to get from writing the file to reading it, and the write is then
+    no longer recent."""
     _stamp(monkeypatch, nb, 0)
+    changed = sd._changed_ns(os.stat(nb))
+    monkeypatch.setattr(sd._time, "time_ns", lambda: changed + TICK_NS // 4 + round(sum(sleeps) * 1e9))
     data, _ = sd._read_saved_notebook(str(nb))
     assert _codes(data) == ["x = 1"]
     assert len(sleeps) == 1 and 0 < sleeps[0] <= TICK_NS / 1e9, sleeps
