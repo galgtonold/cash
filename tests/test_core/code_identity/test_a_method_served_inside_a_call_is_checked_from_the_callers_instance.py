@@ -111,9 +111,9 @@ else:
 
 
 def _write(tmp_path, *, scale=2, extra="", cash_key="", rebind=""):
-    (tmp_path / "kern.py").write_text(KERNEL.format(scale=scale, extra=extra))
-    (tmp_path / "est.py").write_text(ESTIMATOR.format(cash_key=cash_key, rebind=rebind))
-    (tmp_path / "main.py").write_text(MAIN)
+    (tmp_path / "kern.py").write_text(KERNEL.format(scale=scale, extra=extra), encoding="utf-8")
+    (tmp_path / "est.py").write_text(ESTIMATOR.format(cash_key=cash_key, rebind=rebind), encoding="utf-8")
+    (tmp_path / "main.py").write_text(MAIN, encoding="utf-8")
 
 
 def _run(tmp_path, *argv, env=None):
