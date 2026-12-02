@@ -218,7 +218,7 @@ def _names(found):
 
 
 def test_the_library_of_an_argument_s_class_counts_with_what_it_requires():
-    found = held_library_versions([pd.DataFrame], None)
+    found = held_library_versions([pd.DataFrame])
     assert {"pandas", "numpy"} <= _names(found)
     assert ("numpy", np.__version__) in [(n, v.split(" files ")[0]) for n, v in found]
 
@@ -227,10 +227,9 @@ def test_a_library_function_counts_and_the_user_s_and_python_s_own_do_not():
     def mine(x):
         return x
 
-    assert "numpy" in _names(held_library_versions([np.mean], None))
-    assert "numpy" in _names(held_library_versions([np.ndarray], None))
-    assert held_library_versions([mine, dict, len, os.path.join, type(mine)], None) == []
-    assert held_library_versions([pd.DataFrame], "pandas") == []
+    assert "numpy" in _names(held_library_versions([np.mean]))
+    assert "numpy" in _names(held_library_versions([np.ndarray]))
+    assert held_library_versions([mine, dict, len, os.path.join, type(mine)]) == []
 
 
 def test_explain_predicts_the_key_of_a_call_that_took_a_frame(disk_cash):

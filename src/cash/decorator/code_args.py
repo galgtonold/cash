@@ -40,7 +40,7 @@ from .class_data import class_surface_functions, implicit_access_functions
 from .closure_fold import CLASS_BODY_CELLS
 from .library_versions import held_library_versions
 from .module_identity import namespace_module
-from .user_code import cached_function_in, is_user_code_object, own_package
+from .user_code import cached_function_in, is_user_code_object
 
 if TYPE_CHECKING:
     from .arg_hashing import ArgHasher
@@ -796,7 +796,7 @@ class CodeArgs:
         if met:
             # The arguments' own libraries: ``def summarise(df): return
             # df.describe()`` names none, and runs pandas' code.
-            for dist, version in held_library_versions(met.values(), own_package(func) if func is not None else None):
+            for dist, version in held_library_versions(met.values()):
                 ledger_note(("installed library", dist), version)
                 parts.append(f"library:{dist}=={version}")
         if not parts:

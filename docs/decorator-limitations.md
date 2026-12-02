@@ -256,7 +256,11 @@ that code is yours. Yours means:
   with `pip install -e` (an editable install runs from your source folder);
 - the package the cached function itself is in, wherever it is installed. A
   cached function in `mytool.jobs` is keyed by the code it calls anywhere in
-  `mytool`, even when `mytool` is installed with a plain `pip install`.
+  `mytool`, even when `mytool` is installed with a plain `pip install`. Code
+  of `mytool` that runs through `self` or an argument instead
+  (`cash.cache(est.fit)` calling `self.describe()`) is keyed, when `mytool`
+  is installed that way, by the installed version and files of `mytool`, as
+  a library's is: a reinstall of other code recomputes.
 
 <!-- claim: cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @a23ef80f -->
 Any other code in `site-packages` is a library, and that includes your team's
@@ -287,7 +291,7 @@ Two kinds of library count:
   (a frame in a list, a model in your own object) counts, and so does the
   library of a function or class you pass as a value (`np.mean`).
 
-<!-- claim: cash/decorator/library_versions.py:held_library_versions @9106d491 -->
+<!-- claim: cash/decorator/library_versions.py:held_library_versions @faff8eeb -->
 With each goes every package that library requires, as its install metadata
 lists them: a numpy upgrade under pandas recomputes a `pd.read_csv(...)`
 result and a call that took a frame. A library's optional extras are left out.

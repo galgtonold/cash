@@ -1008,7 +1008,7 @@ def _class_library(cls: type) -> tuple[str | None, str | None]:
     return _CLASS_LIBRARIES.put(cls, (name, top) if top is not None else (None, None))
 
 
-def held_library_versions(code_met: Iterable[Any], own_pkg: str | None) -> list[tuple[str, str]]:
+def held_library_versions(code_met: Iterable[Any]) -> list[tuple[str, str]]:
     """``(distribution, version)`` for each installed library the values a
     call was given come from, sorted. *code_met* are the classes of the
     arguments, of ``self`` and of the objects they hold, and the functions
@@ -1020,16 +1020,26 @@ def held_library_versions(code_met: Iterable[Any], own_pkg: str | None) -> list[
     pandas`` the old version's result was served. Which library a class
     comes from is decided once per class, and the versions of a set of
     libraries are read once (`forget` reads them again).
+
+    The cached function's own package counts too when it is installed (not
+    editable): what its code reads is folded only where the function's own
+    walk reaches that code by name, and a method run through ``self`` or an
+    argument (``est._generate_description()``, reading the package's
+    ``__version__``) is not reached that way. Its installed version and
+    files stand for that code, as a library's do, so a reinstall of other
+    code recomputes. A package run from source (an editable install, a
+    checkout on the path) is not a library (`_library_top`): its code is
+    folded as the user's.
     """
     tops: set[str] = set()
     for met in code_met:
         if isinstance(met, type):
-            name, top = _class_library(met)
-            if top is not None and not in_own_package(name, own_pkg):
+            _name, top = _class_library(met)
+            if top is not None:
                 tops.add(top)
             continue
         module = _defining_module(met)
-        top = _library_top(module, own_pkg) if module is not None else None
+        top = _library_top(module, None) if module is not None else None
         if top is not None:
             tops.add(top)
     if not tops:
