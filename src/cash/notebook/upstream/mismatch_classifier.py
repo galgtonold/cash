@@ -749,7 +749,55 @@ class MismatchClassifier:
             m.final_virtual_hash[:8],
         )
         self.tracking_state.lineage.reset_to(m.var_name, m.final_virtual_hash)
+        self._reset_moved_along(m)
         return True
+
+    def _reset_moved_along(self, m: _Mismatch) -> None:
+        """Reset with *m*'s variable, just reset for its downstream
+        advancement, each variable sharing its object that is ahead only
+        because the same changes moved it on: every move since the lineage
+        the simulation gives it went through that object, under that name
+        (`LineageStore.moved_only_through`). ``data`` holds the frame
+        ``train = data['train']`` names: ``train['k'] = ...`` below moved
+        both, and a run again of ``train['g'] = ...`` reset ``train`` alone,
+        so the cell under it found ``data`` ahead of the cells above and
+        rebuilt both from the top. Anything else that moved it (a change to
+        another of its objects, a write of its own, a restore) leaves it to
+        the rules that judge it as it was."""
+        name = m.var_name
+        value = self.shell.user_ns.get(name)
+        if value is None:
+            return
+        through = frozenset({(name, id(value))})
+        store = self.tracking_state.lineage
+        recorded = self.tracking_state.variable_lineage
+        virtual = m.sim.virtual_lineage
+        required = m.check.required_inputs or ()
+        seen = {name}
+        todo = [name]
+        while todo:
+            for partner in sorted(shared_object_partners(self.tracking_state.derivation_edges, todo.pop())):
+                if partner in seen:
+                    continue
+                seen.add(partner)
+                before = virtual.get(partner)
+                if (
+                    partner in required
+                    or before is None
+                    or recorded.get(partner) in (None, before)
+                    or partner not in self.shell.user_ns
+                    or not store.moved_only_through(partner, before, through)
+                ):
+                    continue
+                logger.debug(
+                    "[UPSTREAM_DEBUG]   -> '%s' moved on only through '%s'. Resetting lineage from %s to virtual %s.",
+                    partner,
+                    name,
+                    recorded[partner][:8],
+                    before[:8],
+                )
+                store.reset_to(partner, before)
+                todo.append(partner)
 
     def _current_cell_reproduces(
         self,
