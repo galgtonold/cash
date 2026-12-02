@@ -403,7 +403,7 @@ paths from the project root or pass absolute paths.
 - A result that can't be pickled is not stored
   ([`STORE-FAILED`](warnings.md#store-failed)), unless the function is
   `frozen=True`.
-<!-- claim: cash/decorator/runtime.py:CallRunner.arguments_left @487d71cc, cash/decorator/runtime.py:CallRunner._arguments_to_write @e4def210, cash/rewrite_in_place.py:refusal @abbcccec -->
+<!-- claim: cash/decorator/runtime.py:CallRunner.arguments_left @a7f22064, cash/decorator/runtime.py:CallRunner._arguments_to_write @e4def210, cash/rewrite_in_place.py:refusal @abbcccec -->
 <!-- claim: cash/decorator/runtime.py:CallRunner.arguments_before @b361ec7a, cash/decorator/arg_hashing.py:ContentKeyed.covers @4d5faf1a -->
 - A call that changed its argument in place is stored with the state it left
   the argument in when the argument is a NumPy array (not of objects), a
@@ -456,7 +456,7 @@ paths from the project root or pass absolute paths.
   writes the stored state into the `out` you pass and returns that very
   object, so `result is out` holds
   ([`CACHE-ARG-WRITTEN-BACK`](warnings.md#cache-arg-written-back)).
-<!-- claim: cash/decorator/attribute_replay.py:AttrVerdict.of @20150573, cash/rewrite_in_place.py:attribute_refusal @0ad90168, cash/rewrite_in_place.py:AttrState.replay @0e4c9439, cash/decorator/attribute_replay.py:find @3277a98d, cash/decorator/runtime.py:_record_held @63feb88b -->
+<!-- claim: cash/decorator/attribute_replay.py:AttrVerdict.of @9f4bc16d, cash/rewrite_in_place.py:attribute_refusal @0ad90168, cash/rewrite_in_place.py:AttrState.replay @0e4c9439, cash/decorator/attribute_replay.py:find @3277a98d, cash/decorator/runtime.py:_record_held @63feb88b -->
 - A call that only binds, rebinds or deletes **attributes of an object it
   was handed** (`est.fit(X)` setting `self.coef_` and returning `self`, a
   resampler's `fit_resample` setting `self.sampling_strategy_`, or a

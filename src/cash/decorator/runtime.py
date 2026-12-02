@@ -1220,6 +1220,9 @@ class KeyBuilder:
             if bound:
                 carriers.append(((owner,), {}))
             phase = _phases.sub_begin(_phases.KEY_ARG_CODE) if _phases.ON else None
+            # A carrier one fold put in the key is not folded again by the
+            # next: its parts are in the state already, folded the same.
+            seen_carriers: set[int] = set()
             for carrier_args in carriers:
                 state_hash = self._code_args.fold_code_args(
                     *carrier_args,
@@ -1228,6 +1231,7 @@ class KeyBuilder:
                     owner_code=plain_getattr(func, "__code__", None),
                     func=func,
                     report=self._registry.report_for(func, func_name),
+                    seen_carriers=seen_carriers,
                 )
             if phase is not None:
                 _phases.sub_end(phase)
