@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from .cached_function import CachedFunction
     from .stored_keys import StoredKeyRecord
 
-__all__ = ["REPROBE_EVERY", "ArgumentRefusal", "RefusalVerdicts", "UntracedRefusal"]
+__all__ = ["REPROBE_EVERY", "ArgumentRefusal", "OnceReason", "RefusalVerdicts", "UntracedRefusal"]
 
 #: One call in this many with a verdict is keyed and checked again.
 REPROBE_EVERY = 20
@@ -79,14 +79,32 @@ class ArgumentRefusal(str):
     argument in place in a way a hit cannot replay: the one a verdict is
     kept for. *unreplayable*: the change is of a kind no hit replays (an
     attribute bound to an object pickled by its own ``__reduce__``), not
-    merely one nothing was fingerprinted for before this body ran."""
+    merely one nothing was fingerprinted for before this body ran.
+
+    *once*: what kept it from being stored is only module-level code the
+    call ran that cash cannot find again (`argument_sharing.Unknown`): an
+    import or a compilation done while it ran, which the next call, in this
+    process or a later one, need not do. It keeps no verdict: the next call
+    is checked as any other, and stored when that code does not run again.
+    Kept, a verdict from the process that compiled numba's array
+    expressions inside NiMARE's ``_fit`` ran every later process's calls
+    uncached, though none of them compiled anything."""
 
     unreplayable: bool = False
+    once: bool = False
 
-    def __new__(cls, text: str, *, unreplayable: bool = False) -> ArgumentRefusal:
+    def __new__(cls, text: str, *, unreplayable: bool = False, once: bool = False) -> ArgumentRefusal:
         made = super().__new__(cls, text)
         made.unreplayable = unreplayable
+        made.once = once
         return made
+
+
+class OnceReason(str):
+    """Why a hit cannot replay what a call did to an argument, when all it
+    rests on is module-level code the call ran that cash cannot find again
+    (`argument_sharing.Unknown` with ``once``): a refusal for it keeps no
+    verdict (`ArgumentRefusal`)."""
 
 
 class UntracedRefusal(str):

@@ -60,6 +60,7 @@ from ..rewrite_in_place import (
     seal,
 )
 from ..value_types import IMMUTABLE_LEAF_TYPES
+from .refusal_verdicts import OnceReason
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -209,12 +210,11 @@ class AttrVerdict(NamedTuple):
             except argument_sharing.Unknown as unknown:
                 # What the call read is not known, so whether it reached
                 # the object some other way is not either: as found.
-                return verdict(
-                    None,
+                why = (
                     f"cash cannot tell what else the call read that may hold {param} ({unknown}), "
-                    "so it may have reached it that way",
-                    False,
+                    "so it may have reached it that way"
                 )
+                return verdict(None, OnceReason(why) if unknown.once else why, False)
             if holder is not None:
                 return verdict(None, f"{holder} also holds {param}, which the call may have reached that way", False)
         result = run.res

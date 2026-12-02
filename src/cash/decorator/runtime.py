@@ -2338,7 +2338,9 @@ class CallRunner:
                 earlier = self._first_refusal_warnings.pop(func_name, [])
                 self._verdicts.refused(func_name, key, refusal, [*earlier, *warnings])
             return
-        if not isinstance(refusal, ArgumentRefusal):
+        if not isinstance(refusal, ArgumentRefusal) or refusal.once:
+            # Refused for module-level code it ran (an import, a
+            # compilation), the next call may not run it: checked anew.
             if call.refusal_key is not None:
                 self._verdicts.drop(func_name, call.refusal_key)
             return
@@ -2736,6 +2738,7 @@ class CallRunner:
                 )
         except argument_sharing.Unknown as why:
             shared = f", and cash cannot tell whether it shares memory with what else the call sees: {why}"
+            observer.unknown_once = why.once
         if shared is not None:
             observer.reword(
                 "argument mutation",
