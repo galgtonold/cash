@@ -37,6 +37,8 @@ the same in the process asking:
 Anything the report holds that cannot be found again by a name in a loaded
 module (a closure made by a factory, an object's method, a mock) leaves the
 report out of the store: that root is walked in every process, as before.
+A root that is a method bound to an object (``cash.cache(est._fit)``) is
+stored under its function (`_unbound`).
 A report read back holds the live objects its names lead to now, so
 `bindings_changed` checks it in this process as it checks a walked one.
 
@@ -1380,24 +1382,56 @@ def _entries(file: Any, root: tuple[str, tuple[str, ...], str]) -> list[dict]:
     return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
 
 
-def _text(func: Any) -> str | None:
-    """The root's own text and file. Not its first line: an edit above it
-    moves that and nothing the report holds, but the lines of its findings
-    (`_plan`)."""
+def _text(func: Any, bound: bool = False) -> str | None:
+    """The root's own text and file, and whether the walk started from a
+    method bound to an object (`_unbound`). Not its first line: an edit
+    above it moves that and nothing the report holds, but the lines of its
+    findings (`_plan`)."""
     digest = _raw_digest(func)
-    return None if digest is None else f"{digest}:{func.__code__.co_filename}"
+    if digest is None:
+        return None
+    return f"{digest}:{func.__code__.co_filename}" + (_BOUND if bound else "")
+
+
+#: How `_text` ends for a report walked from a bound method.
+_BOUND = ":bound"
+
+
+def _unbound(func: Any) -> tuple[Any, bool]:
+    """``(the function to store *func*'s report under, whether *func* is a
+    method bound to an object)``.
+
+    A method bound to an object (``est._fit`` handed to a cache by a
+    library's ``self._cache(self._fit)``) is a new object on every read, so
+    no name leads back to it and its report was walked again in every
+    process. Its report is the one of its function: the walk reads no
+    attribute of the object it is bound to -- what ``self.x()`` calls is
+    found from the class the code is written in (`method_namespace`,
+    `static_dispatch`), and the object's own class is folded into the key
+    on every call (`method_deps`) -- which is why the analyzer's memo
+    already hands one report to every method bound from one function
+    (`purity_analyzer._memo_key`). So it is stored under its function, and
+    checked against it as a function's is. Only the root is the bound
+    method, which a walk from the function would have among the functions
+    it audited whole (`PurityReport.audited_whole`): its entries are kept
+    apart from the function's own (`_text`), so a report read back is the
+    one walking that root again gives (`verify`)."""
+    if type(func) is types.MethodType and type(func.__func__) is types.FunctionType:
+        return func.__func__, True
+    return func, False
 
 
 def load(func: Callable[..., Any]) -> PurityReport | None:
     """The report an earlier process stored for *func*, if everything it was
     worked out from is the same now; else None."""
+    func, bound = _unbound(func)
     root = _root_path(func)
     if root is None:
         return None
     file = _file(root)
     if file is None:
         return None
-    text = _text(func)
+    text = _text(func, bound)
     if text is None:
         return None
     entries = [e for e in _entries(file, root) if e.get("text") == text]
@@ -1516,6 +1550,7 @@ def save(func: Callable[..., Any], report: PurityReport, walk: Any, seconds: flo
     later processes. Worked
     out now, written in batches and at exit (`flush`), once the cache dir
     exists."""
+    func, bound = _unbound(func)
     root = _root_path(func)
     if root is None:
         return
@@ -1524,7 +1559,7 @@ def save(func: Callable[..., Any], report: PurityReport, walk: Any, seconds: flo
     directory = scan_store.target_dir()
     if directory is None:
         return
-    text = _text(func)
+    text = _text(func, bound)
     if text is None:
         return
     stale = (root, text) in _STALE
@@ -1634,6 +1669,7 @@ def verify(func: Any, loaded: PurityReport, walked: PurityReport, walk: Any) -> 
     stored (`_entry`): without the walk's paths a lambda helper has none,
     and every function calling one was reported as a mismatch."""
     STATS["verified"] += 1
+    func, _bound = _unbound(func)
     try:
         objects, paths, _owners = _visited(func, walked, walk)
         objects2, paths2 = list(objects), [list(path) for path in paths]
