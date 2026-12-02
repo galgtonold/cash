@@ -26,6 +26,9 @@ import sys
 import types
 from typing import Any
 
+from .. import _weak
+from .._memo import PARSED_SOURCES, LruMemo
+
 _V = sys.version_info[:2]
 
 #: Instructions callers ask `argvals` for.
@@ -124,11 +127,32 @@ _CONVERTED = (None, str, repr, ascii)
 def instructions(code: types.CodeType) -> list[tuple[str, Any]]:
     """``[(ins.opname, ins.argval) for ins in dis.get_instructions(code)]``,
     read from ``co_code`` in one loop. *code* only, not its nested code."""
-    return _scan(code, None)
+    return list(_scanned(code))
 
 
-def _scan(code: types.CodeType, keep: frozenset[int] | None) -> list[tuple[str, Any]]:
-    """`instructions`, only those whose byte is in *keep* when it is given."""
+#: ``id(code) -> (weak reference to the code, its instructions)``: a code
+#: object cannot change, so neither can what `_scan` reads from it. A fresh
+#: process's first calls read each helper's code three times or more (the
+#: globals it reads, writes and reaches by name, the modules it reads and
+#: imports): 772 scans of 138 code objects for nilearn's ``resample_img``.
+_SCANS: LruMemo[int, tuple[Any, tuple[tuple[str, Any], ...]]] = LruMemo(PARSED_SOURCES)
+
+
+def _scanned(code: types.CodeType) -> tuple[tuple[str, Any], ...]:
+    """Every instruction of *code* (`_scan`), read once per code object (`_SCANS`)."""
+    held = _SCANS.get(id(code))
+    if held is not None and held[0]() is code:
+        return held[1]
+    found = tuple(_scan(code))
+    try:
+        _SCANS[id(code)] = (_weak.ref(code), found)
+    except TypeError:  # an object passing for code that takes no weak reference: not kept
+        pass
+    return found
+
+
+def _scan(code: types.CodeType) -> list[tuple[str, Any]]:
+    """`instructions`, read from ``co_code``."""
     raw = code.co_code
     consts = code.co_consts
     names = code.co_names
@@ -147,8 +171,7 @@ def _scan(code: types.CodeType, keep: frozenset[int] | None) -> list[tuple[str, 
         caches = caches_of[deop]
         if not hasarg[deop]:
             extended = 0
-            if keep is None or op in keep:
-                append((opnames[op], None))
+            append((opnames[op], None))
             continue
         arg = raw[i + 1] | extended
         if deop == _EXTENDED_ARG:
@@ -157,8 +180,6 @@ def _scan(code: types.CodeType, keep: frozenset[int] | None) -> list[tuple[str, 
                 extended -= 2 * _INT_OVERFLOW
         else:
             extended = 0
-        if keep is not None and op not in keep:
-            continue
         kind, shift = kinds[deop]
         if kind == _NAME:
             argval: Any = names[arg >> shift]
@@ -241,12 +262,7 @@ def opnames(code: types.CodeType) -> set[str]:
 def argvals(code: types.CodeType, wanted: frozenset[str]) -> list[Any]:
     """The ``argval`` of each instruction of *code* whose opname is in
     *wanted*, in order: ``[ins.argval for ins in dis.get_instructions(code)
-    if ins.opname in wanted]``, resolving only those."""
-    keep = _BYTES.get(wanted)
-    if keep is None:
-        keep = _BYTES[wanted] = frozenset(op for op in range(256) if _OPNAME[op] in wanted)
-    return [argval for _name, argval in _scan(code, keep)]
-
-
-#: ``opnames -> the byte values named so`` (`argvals`): a few constant sets.
-_BYTES: dict[frozenset[str], frozenset[int]] = {}
+    if ins.opname in wanted]``."""
+    # From the code's instructions, read once (`_scanned`): an opname is
+    # what each instruction is kept or left by, as ``dis`` names it.
+    return [argval for name, argval in _scanned(code) if name in wanted]

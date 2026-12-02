@@ -920,7 +920,12 @@ def _waiver_comment_near(func: Callable, source: str) -> bool:
     if not filename:
         return False
     last = first + source.count("\n") + 1
-    return any(line_assumes_safe(linecache.getline(filename, n)) for n in range(max(first, 1) - 1, last + 1))
+    # ``linecache.getline`` of each line, from one ``getlines``: each
+    # ``getline`` looked the file up again, ~3,500 times over the helpers
+    # of one of nilearn's cached functions.
+    lines = linecache.getlines(filename)
+    lo = max(first - 1, 1)
+    return any(line_assumes_safe(line) for line in lines[lo - 1 : last])
 
 
 def _mutated_globals_now(func: Callable, tree: ast.AST, candidates: frozenset[str]) -> tuple[set[str], frozenset[str]]:
