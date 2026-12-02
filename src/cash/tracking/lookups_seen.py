@@ -46,7 +46,7 @@ from ..analysis.analysis_budget import ANALYSIS_BUDGET_FLOOR_S
 from ..diagnostics import log_diagnostic, warn_diagnostic
 from ..exceptions import CashCacheIneffectiveWarning, CashWarning
 from ..install_paths import is_cash_path, is_user_path
-from ..value_hash import note_known_by_reference, recipes_met
+from ..value_hash import is_known_by_reference, note_known_by_reference, recipes_met
 from .process_registries import importing
 
 __all__ = ["available", "collecting", "note", "watching", "watching_call"]
@@ -113,6 +113,11 @@ class _Watch:
         #: ``id -> object`` of the objects whose own attributes were looked
         #: through for what code of their class reads (`_note_held`).
         self.held_read: dict[int, Any] = {}
+        #: ``(id(rebuild), args) -> (rebuild, recipe, key)`` of the reduce
+        #: values `_note_now` found a recipe for: an object found again
+        #: reducing to the same one (a ``getLogger('app')`` in a loop) has
+        #: the same recipe, already noted (`_noted_already`).
+        self.recipes: dict[tuple, tuple[Any, bytes, str]] = {}
         #: The reads of containers too big to look through (`_too_big`).
         self.too_big: list[str] = []
         #: The CPU seconds noting may take (`_note_object`), what it took,
@@ -1680,15 +1685,20 @@ def _note_now(obj: Any) -> bool:
     if not kept_state.stands_by_reference(reduced) or not kept_state.looks_up(reduced):
         return False
     kept_state.note_kind_by_reference(type(obj), reduced)
+    watch = _ACTIVE
+    same = _same_reduce(reduced)
+    if watch is not None and same is not None and _noted_already(watch, same, reduced):
+        return True
     recipes = recipes_met([(reduced, obj)])
     if not recipes:
         return True
     recipe = recipes[0]
     note_known_by_reference(recipe)
     key = "" if recipe is None else base64.b64encode(recipe).decode("ascii")
-    watch = _ACTIVE
     if watch is None:
         return True
+    if same is not None and recipe is not None:
+        watch.recipes[same] = (reduced[0], recipe, key)
     missing = [found for found in watch.collectors if key not in found]
     if not missing:
         return True
@@ -1699,6 +1709,32 @@ def _note_now(obj: Any) -> bool:
     for found in missing:
         found[key] = digest
     return True
+
+
+def _same_reduce(reduced: Any) -> tuple | None:
+    """What a recipe of *reduced*, a reduce value that looks its object up
+    (`kept_state.looks_up`), is made of: its call, by identity, and the
+    names and numbers it is given (``getLogger, ('app',)``); None for a
+    reduce to a name, whose recipe also asks the object for its module."""
+    if type(reduced) is not tuple:
+        return None
+    return id(reduced[0]), reduced[1]
+
+
+def _noted_already(watch: _Watch, same: tuple, reduced: Any) -> bool:
+    """Was the recipe of *reduced* noted in every collector open, and among
+    the known ones (`note_known_by_reference`)? Its recipe is the pickle
+    of the call and its arguments alone (`kept_state.reference_recipe`),
+    so an equal reduce has the same one, and noting it again would add
+    nothing: the full path would find each collector holding it, with the
+    state of when it was first found there."""
+    held = watch.recipes.get(same)
+    if held is None or held[0] is not reduced[0]:
+        return False
+    _rebuild, recipe, key = held
+    if not is_known_by_reference(recipe):
+        return False
+    return all(key in found for found in watch.collectors)
 
 
 def note(states: Mapping[str, str] | None) -> None:

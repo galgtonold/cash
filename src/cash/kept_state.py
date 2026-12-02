@@ -2943,12 +2943,44 @@ def state_digest(obj: Any) -> str:
     without its attributes, so the digest a statement took as it ran
     differed from the one taken after it for an object nothing changed."""
     outer = _keying()
-    _KEYING.now = None
+    shared = getattr(_SHARED_STATE_KEYING, "now", None)
+    # A keying `state_digests_together` opened, at the top level: no object
+    # is being told in it between two digests, so it answers as a new one.
+    _KEYING.now = shared if outer is None else None
     try:
         with folding_by_reference(), one_keying():
             return hashlib.sha256(dumps(obj, keyed=True)).hexdigest()
     finally:
         _KEYING.now = outer
+
+
+#: The keying `state_digests_together` keeps open on this thread.
+_SHARED_STATE_KEYING = threading.local()
+
+
+@contextlib.contextmanager
+def state_digests_together() -> Iterator[Callable[[], None]]:
+    """Within it, the `state_digest` of several objects taken one after
+    another at the top level (no keying open around them) share one
+    keying: what each object leaves out is told once for all of them, as
+    every logger's digest holds the root logger and its handlers. A
+    keying's answers are about each object alone (`one_keying`), so each
+    digest is the one it takes on its own -- while nothing changes any of
+    them between two digests. Yields a call that starts a new keying for
+    the digests after it: made before code runs that may change one (a
+    lookup that may make what it looks for)."""
+    if getattr(_SHARED_STATE_KEYING, "now", None) is not None:
+        yield lambda: None
+        return
+
+    def fresh() -> None:
+        _SHARED_STATE_KEYING.now = _Keying()
+
+    fresh()
+    try:
+        yield fresh
+    finally:
+        _SHARED_STATE_KEYING.now = None
 
 
 class _Met(threading.local):

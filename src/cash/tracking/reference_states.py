@@ -19,17 +19,21 @@ from __future__ import annotations
 import base64
 import contextlib
 import contextvars
+import logging
+import pickle
 import types
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from .. import kept_state
+from .._type_memo import class_dict
 from ..value_hash import HASH_ERRORS, held_by_reference, known_by_reference, recipes_met
 
 __all__ = [
     "changed",
     "describe_key",
     "finds_code",
+    "finds_without_change",
     "for_call",
     "known_states",
     "moved",
@@ -187,6 +191,39 @@ def changed(recorded: Mapping[str, str] | None) -> str | None:
         if now is None or now != digest:
             return f"{_describe(obj)}, which a value it read holds by reference, has changed"
     return None
+
+
+#: ``logging.getLogger`` and the manager's lookup as the standard library
+#: defines them: a recipe calling them for a logger that exists makes and
+#: changes nothing (`finds_without_change`).
+_GET_LOGGER = logging.getLogger
+_MANAGER_GET = logging.Manager.getLogger
+
+
+def finds_without_change(key: str) -> bool:
+    """Does finding the object of recipe key *key* (`states`) again run no
+    code that may change an object: the standard library's
+    ``getLogger(name)`` of a logger that exists, which only looks it up?
+    Any other call may make what it looks for (``getLogger`` of a name not
+    yet used makes a logger and moves its children's parent to it). False
+    when it cannot be told."""
+    if key == UNFINDABLE:
+        return False
+    try:
+        rebuild, args = pickle.loads(base64.b64decode(key))
+    except Exception:  # noqa: BLE001 - fails closed: not known to change nothing
+        return False
+    if rebuild is not _GET_LOGGER or type(args) is not tuple or len(args) > 1:
+        return False
+    manager = logging.Logger.manager
+    if type(manager) is not logging.Manager or class_dict(logging.Manager).get("getLogger") is not _MANAGER_GET:
+        return False
+    if "getLogger" in vars(manager):
+        return False
+    name = args[0] if args else None
+    if not name or (type(name) is str and name == logging.root.name):
+        return True
+    return type(name) is str and isinstance(manager.loggerDict.get(name), logging.Logger)
 
 
 def _digest_now(recipe: bytes) -> str:
