@@ -186,8 +186,15 @@ def _stores(stmt: ast.AST):
         return
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         yield stmt.name, None
-        for expr in (*stmt.decorator_list, *getattr(stmt.args, "defaults", ()), *getattr(stmt, "bases", ())):
-            yield from _bound_in(expr)
+        # The header runs here: decorators, defaults, annotations, a
+        # class's bases and keywords (a walrus in any of them binds in this
+        # scope). The body is its own code, scanned as a nested scope.
+        for field, value in ast.iter_fields(stmt):
+            if field == "body":
+                continue
+            for part in value if isinstance(value, list) else [value]:
+                if isinstance(part, ast.AST):
+                    yield from _bound_in(part)
         return
     if isinstance(stmt, ast.If):
         yield from _bound_in(stmt.test)

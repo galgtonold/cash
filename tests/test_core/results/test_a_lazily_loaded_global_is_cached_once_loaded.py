@@ -120,6 +120,23 @@ def by_and(lang="th"):
     return W_AND
 
 
+W_CLASS = None
+
+
+def by_none_beside_a_class():
+    """A class defined in the body (joblib's ``set_loky_pickler`` holds
+    one) is a statement with no arguments: reading its header must not
+    fail the whole analysis."""
+    global W_CLASS
+
+    class Holder(tuple, metaclass=type):
+        pass
+
+    if W_CLASS is None:
+        W_CLASS = _load()
+    return Holder(W_CLASS)
+
+
 FORMS = {
     "is None": (by_none, "W_NONE", None),
     "not G": (by_falsy, "W_FALSY", frozenset()),
@@ -129,6 +146,7 @@ FORMS = {
     "G = G or load()": (by_or, "W_OR", frozenset()),
     "double-checked lock": (by_lock, "W_LOCKED", None),
     "and another test": (by_and, "W_AND", None),
+    "beside a class": (by_none_beside_a_class, "W_CLASS", None),
 }
 
 
@@ -292,7 +310,20 @@ def by_or_another_test(refresh=False):
     return sorted(W_NONE)
 
 
-@pytest.mark.parametrize("fn", [loads_and_resets, loads_then_sets_by_name, by_or_another_test])
+def resets_in_a_class_body():
+    global W_NONE
+    if W_NONE is None:
+        W_NONE = _load()
+    words = sorted(W_NONE)
+
+    class Resets:
+        global W_NONE
+        W_NONE = None
+
+    return words
+
+
+@pytest.mark.parametrize("fn", [loads_and_resets, loads_then_sets_by_name, by_or_another_test, resets_in_a_class_body])
 def test_another_write_of_it_runs_every_call(disk_cash, fn):
     words = disk_cash.cache(fn)
     MODULE.W_NONE = frozenset({"a", "b"})
