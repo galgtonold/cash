@@ -6,8 +6,8 @@ this module applies the same rule to *lineage state*: one place writes it.
 Invariants
 ----------
 * Every lineage write goes through :meth:`LineageStore.record`,
-  :meth:`LineageStore.reset_to`, :meth:`LineageStore.discard` or
-  :meth:`LineageStore.clear`. Readers get a read-only view
+  :meth:`LineageStore.record_move`, :meth:`LineageStore.reset_to`,
+  :meth:`LineageStore.discard` or :meth:`LineageStore.clear`. Readers get a read-only view
   (:attr:`LineageStore.view`, which ``TrackingState.variable_lineage``
   returns), so a direct dict write fails loudly instead of skipping the tag.
 * When ``record`` is given a ``value`` that can be tagged, the entry and the
@@ -32,6 +32,10 @@ from .. import _weak
 from .._type_memo import class_name
 
 logger = logging.getLogger(__name__)
+
+#: Most moves `LineageStore.record_move` keeps of one variable; past it the
+#: oldest go, and a question about them is answered no.
+_MAX_MOVES = 64
 
 __all__ = [
     "InputLineages",
@@ -264,6 +268,11 @@ class LineageStore(Mapping[str, str]):
         self.view: Mapping[str, str] = MappingProxyType(self._lineage)
         #: The watches open now (`watch`); shared with `input_lineages`.
         self._watches: weakref.WeakSet[LineageWatch] = _weak.WeakSet()
+        #: Per variable, the lineages it went through since it was last
+        #: written any other way than moved on by a change made through a
+        #: name it shares an object with (`record_move`): ``(lineage,
+        #: through)`` pairs, the first one the lineage it was moved from.
+        self._moves: dict[str, list[tuple[str, frozenset[tuple[str, int]]]]] = {}
 
     def watch(self) -> LineageWatch:
         """Start noting what changes, here and in the maps of
@@ -303,9 +312,44 @@ class LineageStore(Mapping[str, str]):
         the tag cannot drift.
         """
         self._changing((var,))
+        self._moves.pop(var, None)
         self._lineage[var] = hash_
         if value is not None:
             tag_value(value, hash_)
+
+    def record_move(
+        self, var: str, hash_: str, *, value: Any = None, through: frozenset[tuple[str, int]] = frozenset()
+    ) -> None:
+        """Record *var*'s lineage *hash_*, moved on because a statement
+        changed in place an object it shares with the names *through*
+        (``(name, id(object))`` pairs: ``train['h'] = ...`` moving ``data``,
+        whose dict holds the frame). As :meth:`record`, and noted, so
+        :meth:`moved_only_through` can tell later how it got here."""
+        before = self._lineage.get(var)
+        moves = self._moves.get(var)
+        if not moves or moves[-1][0] != before:
+            moves = [(before, frozenset())] if before is not None else []
+        moves.append((hash_, through))
+        if len(moves) > _MAX_MOVES:
+            del moves[: len(moves) - _MAX_MOVES]
+        self._changing((var,))
+        self._lineage[var] = hash_
+        self._moves[var] = moves
+        if value is not None:
+            tag_value(value, hash_)
+
+    def moved_only_through(self, var: str, since: str, through: frozenset[tuple[str, int]]) -> bool:
+        """Whether *var* holds lineage *since*, moved on since then only by
+        changes made through the objects *through* names (`record_move`),
+        and was written no other way. No when its moves since then are not
+        all known."""
+        moves = self._moves.get(var)
+        if not moves or moves[-1][0] != self._lineage.get(var):
+            return False
+        at = next((i for i in range(len(moves) - 1, -1, -1) if moves[i][0] == since), None)
+        if at is None:
+            return False
+        return all(step and step <= through for _lineage, step in moves[at + 1 :])
 
     def reset_to(self, var: str, hash_: str) -> None:
         """Resynchronise *var*'s lineage to *hash_* without touching the value.
@@ -317,16 +361,19 @@ class LineageStore(Mapping[str, str]):
         actual computation and must NOT be rewritten here.
         """
         self._changing((var,))
+        self._moves.pop(var, None)
         self._lineage[var] = hash_
 
     def discard(self, var: str) -> None:
         """Forget *var*'s lineage, if it has one."""
         self._changing((var,))
+        self._moves.pop(var, None)
         self._lineage.pop(var, None)
 
     def clear(self) -> None:
         """Forget every lineage."""
         self._changing(list(self._lineage))
+        self._moves.clear()
         self._lineage.clear()
 
     # --- priority ladder ------------------------------------------------

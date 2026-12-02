@@ -519,9 +519,13 @@ class StatementLineageBuilder:
         # move, a voting classifier's four fitted models were read again
         # through each list that held them, 2-3 s per ``clf.voting = "soft"``.
         moved: dict[str, str] = {}
+        # What the change went through, by name and object, for a later
+        # check to tell a name moved on only by changes through one object
+        # (`LineageStore.moved_only_through`).
+        through = frozenset((name, id(user_ns.get(name))) for name in outputs)
 
         def record(target: str, lineage_hash: str) -> None:
-            tracking_state.lineage.record(target, lineage_hash, value=user_ns.get(target))
+            tracking_state.lineage.record_move(target, lineage_hash, value=user_ns.get(target), through=through)
             moved[target] = lineage_hash
 
         bumped = bump_derived_lineages(

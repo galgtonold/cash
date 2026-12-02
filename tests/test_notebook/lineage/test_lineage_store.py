@@ -200,3 +200,59 @@ class TestForgetting:
         assert len(store) == 0
         store.record("y", "h2")
         assert dict(view) == {"y": "h2"}
+
+
+class TestMovedOnlyThrough:
+    """`record_move` notes how a name was moved on; `moved_only_through`
+    answers yes only when every move since a lineage went through the
+    objects asked about, and nothing else wrote the name."""
+
+    TRAIN = frozenset({("train", 1)})
+
+    def _moved(self) -> LineageStore:
+        store = LineageStore()
+        store.record("data", "d0")
+        store.record_move("data", "d1", through=self.TRAIN)
+        store.record_move("data", "d2", through=self.TRAIN)
+        return store
+
+    def test_moves_through_the_one_object_count(self):
+        store = self._moved()
+        assert store.moved_only_through("data", "d0", self.TRAIN)
+        assert store.moved_only_through("data", "d1", self.TRAIN)
+
+    def test_a_lineage_it_never_had_is_no(self):
+        assert not self._moved().moved_only_through("data", "elsewhere", self.TRAIN)
+
+    def test_a_move_through_another_object_is_no(self):
+        store = self._moved()
+        store.record_move("data", "d3", through=frozenset({("test", 2)}))
+        assert not store.moved_only_through("data", "d0", self.TRAIN)
+        # The same name bound to another object is another object.
+        store = self._moved()
+        store.record_move("data", "d3", through=frozenset({("train", 3)}))
+        assert not store.moved_only_through("data", "d0", self.TRAIN)
+
+    def test_a_move_through_more_than_the_object_is_no(self):
+        store = self._moved()
+        store.record_move("data", "d3", through=self.TRAIN | {("test", 2)})
+        assert not store.moved_only_through("data", "d0", self.TRAIN)
+
+    @pytest.mark.parametrize("write", ["record", "reset_to", "discard"])
+    def test_any_other_write_forgets_the_moves(self, write):
+        store = self._moved()
+        if write == "discard":
+            store.discard("data")
+            store.record_move("data", "d9", through=self.TRAIN)
+        else:
+            getattr(store, write)("data", "d0")
+        assert not store.moved_only_through("data", "d0", self.TRAIN)
+        assert not store.moved_only_through("data", "d1", self.TRAIN)
+
+    def test_only_the_latest_moves_are_kept(self):
+        store = LineageStore()
+        store.record("data", "start")
+        for i in range(100):
+            store.record_move("data", f"m{i}", through=self.TRAIN)
+        assert not store.moved_only_through("data", "start", self.TRAIN)
+        assert store.moved_only_through("data", "m90", self.TRAIN)
