@@ -50,6 +50,26 @@ class Sampler:
 """
 
 
+class _StillWorld:
+    """The C world watch with its epoch held still. The epoch is the
+    process's: a write anywhere in it moves it, and a fold computed while it
+    moved is not remembered. Other threads of the test worker write on
+    their own schedule (a file cache's flusher imports a module on its first
+    flush): on Windows CI one moved it between two digests, on macOS CI
+    while the fold the sabotaged watch below serves was being remembered,
+    so it served nothing and folded the edits anew. Only the remembering is
+    held still: every edit is checked against the real epoch."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def world_epoch(self):
+        return 1
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
 @pytest.fixture
 def mod(tmp_path, monkeypatch):
     name = f"class_memo_mod_{tmp_path.name.replace('-', '_')}"
@@ -83,7 +103,7 @@ def _edits(mod):
 
 
 @pytest.mark.parametrize("edit", range(4), ids=["global", "method", "helper", "held-instance"])
-def test_an_argument_class_is_folded_again_after_an_edit(tmp_path, mod, edit):
+def test_an_argument_class_is_folded_again_after_an_edit(tmp_path, mod, edit, monkeypatch):
     c = Cash(cache_dir=str(tmp_path / ".cash"), register_magic=False)
     ran = []
 
@@ -93,13 +113,16 @@ def test_an_argument_class_is_folded_again_after_an_edit(tmp_path, mod, edit):
         return sampler.run(x)
 
     s = mod.Sampler(1)
-    first = apply(s, 10)
-    # The first miss moves what cash learned; the hit after it watches anew.
-    apply(s, 10)
-    before = class_memo.STATS["served"]
-    assert apply(s, 10) == first
-    assert class_memo.STATS["served"] > before, "the argument's class was folded again"
+    with monkeypatch.context() as m:
+        m.setattr(class_memo, "_cw", _StillWorld(class_memo._cw))
+        first = apply(s, 10)
+        # The first miss moves what cash learned; the hit after it watches anew.
+        apply(s, 10)
+        before = class_memo.STATS["served"]
+        assert apply(s, 10) == first
+        assert class_memo.STATS["served"] > before, "the argument's class was folded again"
     assert len(ran) == 1
+    # From here on the real epoch: the edits are seen by the real watch.
     key = apply.explain(s, 10).cache_key
     _edits(mod)[edit]()
     assert apply.explain(s, 10).cache_key != key, "an edit the argument's class reaches did not reach the key"
@@ -118,18 +141,23 @@ def test_a_sabotaged_watch_would_serve_the_stale_fold(tmp_path, mod, monkeypatch
         return sampler.run(x)
 
     s = mod.Sampler(1)
-    for _ in range(3):
-        apply(s, 10)
+    with monkeypatch.context() as m:
+        # The fold is remembered under the real watch, the epoch held still.
+        m.setattr(class_memo, "_cw", _StillWorld(class_memo._cw))
+        for _ in range(3):
+            apply(s, 10)
+        key = apply.explain(s, 10).cache_key
     # A watch that never breaks: what only the class's fold reads (a global
     # its method reads, data its class holds) is no longer seen, so what the
     # tests above see is the watch. (Its methods' own code is keyed apart.)
-    key = apply.explain(s, 10).cache_key
-    monkeypatch.setattr(class_memo._Proof, "holds", lambda self: self.world >= 0)
-    rebind_global, _method, _helper, mutate_held_instance = _edits(mod)
-    rebind_global()
-    mutate_held_instance()
-    assert apply.explain(s, 10).cache_key == key
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(class_memo._Proof, "holds", lambda self: self.world >= 0)
+        rebind_global, _method, _helper, mutate_held_instance = _edits(mod)
+        rebind_global()
+        mutate_held_instance()
+        before = class_memo.STATS["served"]
+        assert apply.explain(s, 10).cache_key == key
+        assert class_memo.STATS["served"] > before, "the stale key was not the remembered fold's"
     assert apply.explain(s, 10).cache_key != key
 
 
@@ -165,21 +193,6 @@ def test_a_class_digest_moves_with_an_edit(mod, edit):
         assert class_digest(mod.Sampler) == before
     else:
         assert class_digest(mod.Sampler) != before
-
-
-class _StillWorld:
-    """The C world watch with its epoch held still: a write anywhere in the
-    process (another thread of the test worker, on Windows CI) moved the
-    real one between two digests, and the second was taken anew."""
-
-    def __init__(self, real):
-        self._real = real
-
-    def world_epoch(self):
-        return 1
-
-    def __getattr__(self, name):
-        return getattr(self._real, name)
 
 
 def test_a_class_digest_is_served_and_a_sabotaged_watch_would_keep_it(mod, monkeypatch):
@@ -227,11 +240,12 @@ def test_a_class_defined_anew_lets_the_remembered_one_go(tmp_path):
     assert Base.__subclasses__() == [ns["Step"]]
 
 
-def test_a_class_met_in_one_key_build_is_not_watched(tmp_path, mod):
+def test_a_class_met_in_one_key_build_is_not_watched(tmp_path, mod, monkeypatch):
     """A watch costs several folds and serves only a later build: a class
     met by one call of a process (a script run once, an estimator fitted
     once) is folded as without the memo, and watched from the second build
     that meets it."""
+    monkeypatch.setattr(class_memo, "_cw", _StillWorld(class_memo._cw))
     c = Cash(cache_dir=str(tmp_path / ".cash"), register_magic=False)
 
     @c.cache
