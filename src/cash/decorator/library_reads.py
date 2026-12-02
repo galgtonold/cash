@@ -1967,13 +1967,23 @@ def build(
 def changed(items: Any) -> str | None:
     """The first item of *items* (`build`) whose value moved, as text for a
     miss reason; None when every one holds."""
-    for check in _checks(items):
-        try:
-            same = check.holds()
-        except Exception:  # noqa: BLE001 - a chain that no longer resolves moved
-            same = False
-        if not same:
-            return check.text()
+    from .. import kept_state
+    from ..tracking import reference_states
+
+    # The objects found by a lookup (``"r"``, a logger each) are digested in
+    # one keying: every logger holds the root logger and its handlers, told
+    # once. A new keying is started before anything else runs that could
+    # change one of them.
+    with kept_state.state_digests_together() as fresh:
+        for check in _checks(items):
+            if check.kind != "r" or not reference_states.finds_without_change(check.dotted):
+                fresh()
+            try:
+                same = check.holds()
+            except Exception:  # noqa: BLE001 - a chain that no longer resolves moved
+                same = False
+            if not same:
+                return check.text()
     return None
 
 

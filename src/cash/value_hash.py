@@ -589,6 +589,11 @@ def note_known_by_reference(recipe: bytes | None) -> None:
     _KNOWN_BY_REFERENCE[recipe] = None
 
 
+def is_known_by_reference(recipe: bytes | None) -> bool:
+    """Is *recipe* among `known_by_reference`?"""
+    return recipe in _KNOWN_BY_REFERENCE
+
+
 def known_by_reference() -> tuple[bytes | None, ...]:
     """The recipes of every object pickled by reference that a value hashed
     in this process held (`held_by_reference`)."""
