@@ -23,7 +23,7 @@ pytestmark = pytest.mark.core
 
 def _asked(tmp_path, monkeypatch, source: str) -> bool:
     name = f"waiver_{uuid.uuid4().hex}"
-    (tmp_path / f"{name}.py").write_text(textwrap.dedent(source).lstrip("\n"))
+    (tmp_path / f"{name}.py").write_text(textwrap.dedent(source).lstrip("\n"), encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     module = importlib.import_module(name)
     monkeypatch.setitem(sys.modules, name, module)
