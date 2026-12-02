@@ -2516,6 +2516,24 @@ class CallRunner:
                 after = self._purity.checked_arguments_hash(func_name, *arguments)
             return after == call.call_args_hash and not self._purity.bound_moved(run.observer)
 
+        # What the code the call ran read (`_reads_now`), read once for the
+        # call however many arguments it changed: a closure made outside
+        # the call is found through the whole heap, and nothing runs
+        # between two arguments' checks that could change what it holds.
+        # A read that could not be known raises again, the same, for each.
+        reads_now: list = []
+
+        def reads() -> list[tuple[str, Any]]:
+            if not reads_now:
+                try:
+                    reads_now.append(self._reads_now(func, call.ran_unit))
+                except argument_sharing.Unknown as unknown:
+                    reads_now.append(unknown)
+            found = reads_now[0]
+            if isinstance(found, argument_sharing.Unknown):
+                raise found
+            return found
+
         try:
             verdict = attribute_replay.AttrVerdict.of(
                 run,
@@ -2536,7 +2554,7 @@ class CallRunner:
                     # other way (a global a helper reads) is a holder.
                     [
                         (what, value)
-                        for what, value in self._reads_now(func, call.ran_unit)
+                        for what, value in reads()
                         if not (
                             what.startswith(argument_sharing.OWN)
                             and any(held is value for _, held in bound_values(func))
