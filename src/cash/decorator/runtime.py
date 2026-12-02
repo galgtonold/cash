@@ -2528,12 +2528,19 @@ class CallRunner:
                 lambda obj: self._purity.held_outside(
                     obj,
                     func,
-                    # The instance a bound method is bound to is held by it,
-                    # as it should be.
+                    # What the callable is bound to (the instance of a bound
+                    # method), which it holds itself, is an argument of the
+                    # call, as in *named*, not something outside it: a
+                    # change it holds (one level down, ``self.kernel``) is
+                    # found there by a hit. The same instance read some
+                    # other way (a global a helper reads) is a holder.
                     [
                         (what, value)
                         for what, value in self._reads_now(func, call.ran_unit)
-                        if not (value is obj and any(held is obj for _, held in bound_values(func)))
+                        if not (
+                            what.startswith(argument_sharing.OWN)
+                            and any(held is value for _, held in bound_values(func))
+                        )
                     ],
                 ),
                 lambda result: self._purity.warn_shared_result(
@@ -2578,12 +2585,14 @@ class CallRunner:
     @staticmethod
     def _reads_now(func: Callable, ran: Any) -> list[tuple[str, Any]]:
         """``(what, value)`` of what the code a call ran read outside its
-        arguments (`argument_sharing.read_values`), or none when that was not
-        recorded."""
-        try:
-            return list(argument_sharing.read_values(argument_sharing.reads_of(ran, func), func))
-        except argument_sharing.Unknown:
-            return []
+        arguments (`argument_sharing.read_values`). Raises
+        `argument_sharing.Unknown` when that cannot be known (not recorded,
+        a name looked up by a string): it may then have read anything. A
+        closure made outside the call it ran adds what every function of
+        that code holds now (`argument_sharing.closure_values`)."""
+        closures: list = []
+        reads = argument_sharing.reads_of(ran, func, closures)
+        return [*argument_sharing.read_values(reads, func), *argument_sharing.closure_values(closures)]
 
     def _record_bound(self, spec: CachedFunction, call: Call, run: BodyRun) -> None:
         """Record the attributes the body binds on the instance the cached

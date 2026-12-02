@@ -40,7 +40,7 @@ from ._user_attrs import from_family, module_file, plain_getattr
 from .loaded_modules import loaded_module
 from .value_types import IMMUTABLE_LEAF_TYPES, class_module
 
-__all__ = ["Unknown", "Targets", "memory_of", "reads_of", "read_values", "shared_in"]
+__all__ = ["OWN", "Unknown", "Targets", "closure_values", "memory_of", "reads_of", "read_values", "shared_in"]
 
 #: Global names whose use means the code may reach any global by a string.
 BY_STRING = frozenset({"globals", "vars", "locals", "eval", "exec", "__import__", "import_module"})
@@ -49,6 +49,11 @@ BY_STRING = frozenset({"globals", "vars", "locals", "eval", "exec", "__import__"
 BY_STRING_ATTRS = frozenset({"modules", "_getframe", "currentframe", "import_module", "stack"})
 
 _LEAVES = frozenset(IMMUTABLE_LEAF_TYPES)
+
+
+#: How `read_values` names what the function itself holds: its defaults,
+#: its closure's contents, the instance a bound method is bound to.
+OWN = "a default or closure value of"
 
 
 class Unknown(Exception):
@@ -292,15 +297,19 @@ def shared_in(targets: Targets, value: Any) -> bool:
     return _Walk(targets).run(value)
 
 
-def reads_of(unit: Any, func: Callable) -> tuple[tuple, ...]:
+def reads_of(unit: Any, func: Callable, closures: list | None = None) -> tuple[tuple, ...]:
     """What the code a call ran (*unit*, the trace `code_trace` recorded)
     may read outside its arguments, as names a hit looks up again
     (`read_values`): the globals each function that ran reads, the
     attribute chains it reads off a module of the user's, and the
-    function's own closure and defaults. Raises `Unknown` when that cannot
-    be known: nothing recorded, code that looks names up by a string or ran
-    on a thread the trace did not follow, or a closure made outside the
-    call."""
+    function's own closure and defaults, and the module globals it looked
+    up by a string (`_lookup_reads`). Raises `Unknown` when that cannot be
+    known: nothing recorded, code that looks names up by a string in a way
+    no read names, or ran on a thread the trace did not follow, or a
+    closure made outside the call. With *closures* (a list), the code of
+    each closure made outside the call is added to it instead, for a caller
+    that looks at what such closures hold now (`closure_values`) and does
+    not look the reads up again later."""
     if unit is None:
         # No fallback reads the code instead: a global read through a
         # method, another module or a decorated helper is found only by
@@ -311,12 +320,10 @@ def reads_of(unit: Any, func: Callable) -> tuple[tuple, ...]:
     markers = sorted(getattr(unit, "markers", ()) or ())
     if markers:
         raise Unknown(f"what it ran could not all be followed ({', '.join(m.replace('_', ' ') for m in markers)})")
-    if getattr(unit, "lookups", None):
-        raise Unknown("it looks a name up by a string")
     codes = dict(unit.codes)
     codes.setdefault(func.__code__, (func.__globals__, func.__module__))
     ran = {code.co_qualname for code in codes}
-    reads: set[tuple] = {("own",)}
+    reads: set[tuple] = {("own",), *_lookup_reads(getattr(unit, "lookups", None) or {})}
     for code, (namespace, module) in codes.items():
         qualname = code.co_qualname
         held = sys.modules.get(module)
@@ -329,12 +336,57 @@ def reads_of(unit: Any, func: Callable) -> tuple[tuple, ...]:
             raise Unknown(f"{qualname} may look names up by a string ({', '.join(by_string)})")
         free = set(code.co_freevars) - {"__class__"}
         if free and code is not func.__code__ and qualname.rsplit(".<locals>.", 1)[0] not in ran:
-            raise Unknown(f"it ran {qualname}, a closure made outside the call")
+            if closures is None:
+                raise Unknown(f"it ran {qualname}, a closure made outside the call")
+            closures.append(code)
         for name in table.reads:
             reads.add(("global", module, name))
         for chain in table.chains:
             reads.add(("attr", module, chain))
     return tuple(sorted(reads))
+
+
+def closure_values(codes: list) -> Iterator[tuple[str, Any]]:
+    """``(what, value)`` for each value every function made of one of
+    *codes* holds now (its closure's contents and defaults): the closures
+    made outside the call that `reads_of` set aside, each found as every
+    function of that code, so the one that ran is among them. Raises
+    `Unknown` when a code has no function left."""
+    if not codes:
+        return
+    wanted = set(codes)
+    found: set = set()
+    functions = [
+        fn
+        for fn in gc.get_referrers(*wanted)
+        if type(fn) is types.FunctionType and fn.__code__ in wanted and not found.add(fn.__code__)
+    ]
+    for code in wanted - found:
+        raise Unknown(f"it ran {code.co_qualname}, a closure made outside the call that cash cannot find")
+    for fn in functions:
+        for value in _held_by_function(fn):
+            yield f"a value the closure {fn.__qualname__} holds", value
+
+
+def _lookup_reads(lookups: dict) -> list[tuple]:
+    """The reads of the lookups by a string the trace recorded
+    (``(kind, target, name)``). ``getattr(obj, name)`` on what is not a
+    module reads an attribute of an object the code already held, as
+    ``obj.attr`` does, which is no read of its own; on a module it reads
+    that module's global. Raises `Unknown` for an import by name, a name
+    the trace could not read, or a module cash cannot find again."""
+    found = []
+    for kind, target, name in lookups.values():
+        if kind == "getattr" and not issubclass(type(target), types.ModuleType):
+            continue
+        if kind != "getattr" or not isinstance(name, str):
+            raise Unknown("it looks a name up by a string")
+        module = plain_getattr(target, "__name__", None)
+        held = sys.modules.get(module) if isinstance(module, str) else None
+        if held is not target:
+            raise Unknown(f"it looks a name up by a string on {module or 'a module'}, which cash cannot find again")
+        found.append(("global", module, name))
+    return found
 
 
 def read_values(reads: tuple[tuple, ...], func: Callable) -> Iterator[tuple[str, Any]]:
@@ -344,7 +396,7 @@ def read_values(reads: tuple[tuple, ...], func: Callable) -> Iterator[tuple[str,
     for read in reads:
         if read[0] == "own":
             for value in _held_by_function(func):
-                yield f"a default or closure value of {func.__qualname__}", value
+                yield f"{OWN} {func.__qualname__}", value
             continue
         _, module, name = read
         held = sys.modules.get(module)

@@ -452,7 +452,7 @@ paths from the project root or pass absolute paths.
   writes the stored state into the `out` you pass and returns that very
   object, so `result is out` holds
   ([`CACHE-ARG-WRITTEN-BACK`](warnings.md#cache-arg-written-back)).
-<!-- claim: cash/decorator/attribute_replay.py:AttrVerdict.of @833f9c5b, cash/rewrite_in_place.py:attribute_refusal @0ad90168, cash/rewrite_in_place.py:AttrState.replay @0e4c9439, cash/decorator/attribute_replay.py:find @3277a98d, cash/decorator/runtime.py:_record_held @63feb88b -->
+<!-- claim: cash/decorator/attribute_replay.py:AttrVerdict.of @20150573, cash/rewrite_in_place.py:attribute_refusal @0ad90168, cash/rewrite_in_place.py:AttrState.replay @0e4c9439, cash/decorator/attribute_replay.py:find @3277a98d, cash/decorator/runtime.py:_record_held @63feb88b -->
 - A call that only binds, rebinds or deletes **attributes of an object it
   was handed** (`est.fit(X)` setting `self.coef_` and returning `self`, a
   resampler's `fit_resample` setting `self.sampling_strategy_`, or a
@@ -503,7 +503,15 @@ paths from the project root or pass absolute paths.
       module or class also holds, or a new object holding one of those, or
       holding an argument, keeps the call running every time. Two
       attributes bound to one new object, or an attribute that is also the
-      result, come back as one object.
+      result, come back as one object;
+    - nothing outside the call's arguments also holds the object it
+      changed (a global, a default or closure value, or anything the code
+      the call ran read; for `c.cache(est.fit)`, `est` is an argument),
+      and cash can tell what that code read: a body that looks names up
+      by a string (`globals()`, `vars()`, `importlib.import_module`, a
+      `getattr` on a module by a name cash cannot read) may have reached
+      it that way, and runs every time. A `getattr` by a computed name on
+      an object reads only what that object holds, and is fine.
   Anything else runs every time, as before, and the warning says why a hit
   cannot replay it. Sharing cash cannot see stays a limit: an object
   written in C that holds references without telling the garbage collector
