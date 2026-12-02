@@ -1707,7 +1707,7 @@ time.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/decorator/closure_fold.py:ClosureFold.fold_bound_self @9dfa4d56 -->
+<!-- claim: cash/decorator/closure_fold.py:ClosureFold.fold_bound_self @fc2b3d0f -->
 **What happened.** You cached a bound method (`c.cache(obj.method)`) and the
 instance could not be hashed, so cash keyed on the object's in-memory identity.
 
@@ -2279,7 +2279,7 @@ by a name known only at run time: `getattr(module, name)()`,
 the line. The function runs uncached, and so does every cached function that
 calls it.
 
-<!-- claim: cash/decorator/code_trace.py:build @e1b236f1, cash/decorator/code_trace.py:verify @c38eb0d3, cash/decorator/refusal_verdicts.py:REPROBE_EVERY == 20 -->
+<!-- claim: cash/decorator/code_trace.py:build @e1b236f1, cash/decorator/code_trace.py:verify @172e50c7, cash/decorator/refusal_verdicts.py:REPROBE_EVERY == 20 -->
 A lookup by name (`getattr(module, name)`,
 `importlib.import_module(name)`, `__import__(name)`) is cached instead: cash
 records the code the call ran and what each lookup found, and serves a later

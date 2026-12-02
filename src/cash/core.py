@@ -248,6 +248,39 @@ def _same_bound_method(a: Any, b: Any) -> bool:
     )
 
 
+#: The options of a bare ``cache(func)``, as `Cash.cache` normalises them.
+_PLAIN_OPTIONS = ([], None, None, None, None, CHUNK_MAX_ITEMS, CHUNK_MAX_BYTES, False, False, False, False, None, None)
+
+
+class _CalleeDecorations:
+    """What a `CallRunner` asks of the `Cash` it runs for, about cached
+    methods served inside a traced call (a ``cached_at`` trace item,
+    `code_trace`): was one decorated with no options, and decorate another
+    instance's method as its body would. Holds the `Cash` weakly."""
+
+    __slots__ = ("_cash",)
+
+    def __init__(self, cash: Cash) -> None:
+        self._cash = _weak.ref(cash)
+
+    def plain(self, cf: CachedFunction) -> bool:
+        """Is *cf* registered on this `Cash`, from a ``cache(func)`` with no options?"""
+        cash = self._cash()
+        return cash is not None and cash._decorated_plainly(cf)
+
+    def decorate(self, bound: Any) -> CachedFunction | None:
+        """``cache(bound)`` with no options, and its registration; None
+        when it is not one of *bound* itself so made."""
+        cash = self._cash()
+        if cash is None:
+            return None
+        cash.cache(bound)
+        cf = cash._registry.cached.get(func_key(bound))
+        if cf is None or not _same_bound_method(cf.func, bound) or not cash._decorated_plainly(cf):
+            return None
+        return cf
+
+
 def _same_options(a: Any, b: Any) -> bool:
     """Are two ``cache(...)`` options the same: the very objects, or equal
     plain values (numbers, strings, lists of them)?"""
@@ -521,6 +554,7 @@ class Cash:
             self._notices,
             RefusalVerdicts(self._stored_keys),
         )
+        self._runner.callee_decorations = _CalleeDecorations(self)
         self._maintenance = Maintenance(self._registry, self._backend_slot)
         self._summary = RunSummary(lambda: self.config, self._registry, self._backend_slot)
         self._explainer = Explainer(
@@ -828,6 +862,17 @@ class Cash:
             return wrapper
         finally:
             ACTIVE_CONFIG.reset(token)
+
+    def _decorated_plainly(self, cf: CachedFunction) -> bool:
+        """Is *cf* the registration of a ``cache(func)`` with no options,
+        still the one this `Cash` holds under its name?"""
+        held = self._decorations.get(cf.name)
+        return (
+            held is not None
+            and held[0] is cf
+            and self._registry.cached.get(cf.name) is cf
+            and _same_options(held[1], _PLAIN_OPTIONS)
+        )
 
     def _decorated_before(self, func: Callable[..., Any], options: tuple) -> Callable[..., Any] | None:
         """The wrapper an earlier ``cache(func, ...)`` of this very function,

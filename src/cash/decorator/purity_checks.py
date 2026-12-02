@@ -76,8 +76,9 @@ from .arg_hashing import (
     is_cow_pandas,
 )
 from .arg_key import keyed_arguments
+from .call_state import kept_value_part
 from .cash_key import cash_key_method_of_type
-from .closure_fold import bound_values, capture_digest, iter_code_scopes, unsafe_uses_of
+from .closure_fold import BOUND_SELF_HOOKED, bound_values, capture_digest, iter_code_scopes, unsafe_uses_of
 from .function_identity import func_key
 from .key_values import is_immutable_capture, plain_data_kind
 from .scope_writes import SCOPE_WRITE_FIX, inplace_message, reads_name
@@ -2052,16 +2053,21 @@ class PurityChecks:
                 own_tag(value, "_cash_lineage_src") == LINEAGE_SRC_STATEMENT and tags_trusted()
             ):
                 continue
-            content = ContentKeyed()
-            content.armed = True
-            token = CONTENT_KEYED.set(content)
-            try:
-                self._args.hash_payload((value,), {})
-            except Exception:  # noqa: BLE001 - not hashed: not held by its content
-                continue
-            finally:
-                CONTENT_KEYED.reset(token)
-            if not content.hooked:
+            # Hashed by this call's key build already, which noted whether a
+            # hook stood for anything in it (`ClosureFold._bound_self_hash`).
+            hooked = kept_value_part(BOUND_SELF_HOOKED, value)
+            if hooked is None:
+                content = ContentKeyed()
+                content.armed = True
+                token = CONTENT_KEYED.set(content)
+                try:
+                    self._args.hash_payload((value,), {})
+                except Exception:  # noqa: BLE001 - not hashed: not held by its content
+                    continue
+                finally:
+                    CONTENT_KEYED.reset(token)
+                hooked = content.hooked
+            if not hooked:
                 found.append((name, value))
         return found
 

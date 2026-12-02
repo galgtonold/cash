@@ -1143,7 +1143,8 @@ class Explainer:
         func_name, ttl = cf.name, cf.ttl
         # Whether the entry is served: the judgement a real lookup makes.
         try:
-            verdict = self._runner.entry_verdict(cache_key, metadata, ttl, quiet=True, carried=carried)
+            with self._runner.checking(cf):
+                verdict = self._runner.entry_verdict(cache_key, metadata, ttl, quiet=True, carried=carried)
         except (TypeError, KeyError):
             verdict = MissReason(MissKind.INCOMPLETE, "the stored entry's metadata did not validate")
         if verdict is not None and verdict.kind is MissKind.TTL:

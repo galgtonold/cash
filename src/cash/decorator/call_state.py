@@ -372,6 +372,24 @@ def shared_value_part(kind: str, value: Any, extra: Any, compute: Callable[[], s
     return digest
 
 
+def kept_value_part(kind: str, value: Any, extra: Any = None) -> Any:
+    """What this call's key build kept for *value* under *kind*
+    (`keep_value_part`), or None."""
+    parts = CALL_VALUE_PARTS.get()
+    if parts is None:
+        return None
+    kept = parts.get((kind, id(value), extra))
+    return kept[1] if kept is not None and kept[0] is value else None
+
+
+def keep_value_part(kind: str, value: Any, extra: Any, part: Any) -> None:
+    """Keep *part* for *value* under *kind* for the rest of this call's
+    checks before its body (`CALL_VALUE_PARTS`), when there is a call."""
+    parts = CALL_VALUE_PARTS.get()
+    if parts is not None:
+        parts[(kind, id(value), extra)] = (value, part)
+
+
 #: The effective ttls of the cached functions a key build reached without a
 #: graph edge of its own registry -- passed as an argument, held in a dict, a
 #: list or a closure, on another instance (`KeyBuilder.callee_state`). The

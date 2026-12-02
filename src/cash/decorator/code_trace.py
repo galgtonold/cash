@@ -45,6 +45,15 @@ check, since a trace cannot see a seed or a value a function holds.
 ``("cached", func_name, state)``
     a cached function served inside the call: its state segment
     (`KeyBuilder.callee_state`).
+``("cached_at", func_name, path, method, state)``
+    the same for a method of an instance the call's own key holds by its
+    content (`PurityChecks.bound_by_content`), served bound to that
+    instance (*path* ``""``) or to the object its attribute *path* held
+    from the start of the call: its state without the instance
+    (`KeyBuilder.callee_state_by_caller`), which the caller's key holds.
+    Checked from the instance the checked call is bound to, by the class's
+    *method* decorated as the body would: a fresh process has not
+    registered the method yet when its caller is looked up.
 
 The code the cached function names itself, and its helpers, are keyed and are
 not in the trace. A call whose trace could not be checked again is not
@@ -167,6 +176,7 @@ _UNUSABLE = {
     "generator_resumed": "it resumed a generator started before it",
     "tool_conflict": "another tool took the monitoring tool id",
     "trace_failed": "cash could not read code it saw run",
+    "cached_at_nested": "a cached function served inside holds a check from its own instance",
 }
 #: Findings in a function the call ran that a hit would skip or miss.
 _REFUSED_KINDS = frozenset({ISSUE_IMPURE_CALL, ISSUE_SCOPE_MUTATION, ISSUE_AMBIENT_READ, ISSUE_NETWORK_READ})
@@ -218,6 +228,7 @@ def _unit_class() -> type:
             "line_ran",
             "lookups",
             "lookups_followed",
+            "owner",
             "lib_cells",
             "lib_codes",
             "lib_first",
@@ -242,6 +253,8 @@ def _unit_class() -> type:
             self.surface = False
             #: name -> code of the cached functions served inside (`note_cached_hit`).
             self.cached_codes: dict[str, types.CodeType] = {}
+            #: A traced call's instance, for ``cached_at`` items (`begin`).
+            self.owner: tuple | None = None
             #: ``(kind, id(target), name)`` -> ``(kind, target, name)``.
             self.lookups: dict[tuple, tuple] = {}
             #: A notebook unit's: ``id(callable)`` -> ``(callable, globals of
@@ -1296,15 +1309,22 @@ def recorder_or_reason() -> Any:
     return _RECORDER
 
 
-def begin(*, watch_globals: bool = False, surface: bool = False) -> Any:
+def begin(*, watch_globals: bool = False, surface: bool = False, owner: tuple | None = None) -> Any:
     """Start recording a traced call's body; None when it cannot be.
     *watch_globals*: the call picks code by name, so the globals the code
     it runs reads are digested as that code starts (`_note_global_starts`)
     and `build` refuses a call that changed one. *surface*: its trace will
     be built with *narrow* (`build`), so the closure cells of the code that
-    starts are digested with classes by their surface."""
+    starts are digested with classes by their surface. *owner*: ``(the
+    runner, the instance the call is bound to, its attributes at the
+    start)`` when its key holds that instance by content
+    (`CallRunner._trace_owner`), for ``cached_at`` items."""
     rec = _recorder()
-    return rec.begin("decorator", watch_globals=watch_globals, surface=surface) if rec is not None else None
+    if rec is None:
+        return None
+    unit = rec.begin("decorator", watch_globals=watch_globals, surface=surface)
+    unit.owner = owner
+    return unit
 
 
 def end(unit: Any) -> Any:
@@ -1321,15 +1341,42 @@ def active() -> bool:
     return _RECORDER is not None and bool(_RECORDER.active)
 
 
-def note_cached_hit(func_name: str, code: types.CodeType | None, state: str | None, trace: list | None) -> None:
+def note_cached_hit(
+    func_name: str,
+    code: types.CodeType | None,
+    state: str | None,
+    trace: list | None,
+    at: tuple | None = None,
+) -> None:
     """A cached function was served inside the traced calls in progress: its
     body did not run, so what it stands for goes in their traces. *code* is
     its code: a call whose key already covers it (`static_codes`) leaves the
-    state out (`build`)."""
+    state out (`build`). *at*: for a cached method, ``(its runner, its
+    instance, its method's name, a callable giving its state without the
+    instance)`` (`CallRunner._callee_at`): a call bound to that instance,
+    or holding it in an attribute since it started, gets a ``cached_at``
+    item. *trace* is the served entry's own: one holding a ``cached_at``
+    item, which names its callee from the served method's instance, cannot
+    be checked from a caller's, and its callers are not stored."""
     rec = _RECORDER
     if rec is None:
         return
+    nested_at = any(item[0] == "cached_at" for item in trace or ())
+    by_caller: list[str | None] = []
     for unit in list(rec.active):
+        if nested_at:
+            unit.markers.add("cached_at_nested")
+            continue
+        path = _owner_path(unit.owner, at) if at is not None else None
+        if path is not None:
+            if not by_caller:
+                by_caller.append(at[3]())
+            if by_caller[0] is not None:
+                unit.extra.append(("cached_at", func_name, path, at[2], by_caller[0]))
+                if code is not None:
+                    unit.cached_codes[func_name] = code
+                unit.extra.extend(tuple(item) for item in trace or ())
+                continue
         if state is None:
             unit.markers.add("cached_hit_unkeyed")
             continue
@@ -1337,6 +1384,27 @@ def note_cached_hit(func_name: str, code: types.CodeType | None, state: str | No
         if code is not None:
             unit.cached_codes[func_name] = code
         unit.extra.extend(tuple(item) for item in trace or ())
+
+
+def _owner_path(owner: tuple | None, at: tuple) -> str | None:
+    """Where the instance of a cached method served inside a traced call
+    is, from the call's own instance (`begin`'s *owner*): ``""`` for that
+    instance itself, the attribute's name for an attribute that held the
+    method's instance at the start of the call and holds it still; None
+    for anything else, or a call of another runner."""
+    if owner is None or owner[0] is not at[0]:
+        return None
+    instance, target = owner[1], at[1]
+    if target is instance:
+        return ""
+    try:
+        attrs = object.__getattribute__(instance, "__dict__")
+    except AttributeError:
+        return None
+    for name, value in owner[2].items():
+        if value is target and type(name) is str and attrs.get(name) is target:
+            return name
+    return None
 
 
 def note_library_items(items: list[tuple]) -> None:
@@ -2003,7 +2071,9 @@ class _Build:
             self._lookup(kind, target, name)
         out = [(*k, v) for k, v in self.items.items()]
         out.extend(
-            tuple(x) for x in unit.extra if not (x[0] == "cached" and unit.cached_codes.get(x[1]) in self.static)
+            tuple(x)
+            for x in unit.extra
+            if not (x[0] in ("cached", "cached_at") and unit.cached_codes.get(x[1]) in self.static)
         )
         return list(dict.fromkeys(out))
 
@@ -2922,11 +2992,14 @@ def verify(
     items: list,
     cached_state: Callable[[str], str | None],
     full_state: Callable[[str], str | None] | None = None,
+    state_at: Callable[[str, str, str], str | None] | None = None,
 ) -> str | None:
     """None when every item of a stored trace still holds its digest, else
     what changed, in a few words. *cached_state* gives a cached function's
     state segment now; *full_state* the same with every class of module
-    data keyed by all its code (a ``full_state`` item)."""
+    data keyed by all its code (a ``full_state`` item); *state_at* a cached
+    method's without its instance, found from the checked call's instance
+    (a ``cached_at`` item)."""
     from ..tracking.trace_items import SURFACE
 
     try:
@@ -2951,7 +3024,7 @@ def verify(
             narrow = isinstance(was, str) and was.startswith(_NARROW)
             surface = SURFACE.set(narrow)
             try:
-                now, what = _item_now(item, cached_state, full_state)
+                now, what = _item_now(item, cached_state, full_state, state_at)
             finally:
                 SURFACE.reset(surface)
             if now is _UNKNOWN:
@@ -2967,7 +3040,10 @@ _UNKNOWN = object()
 
 
 def _item_now(
-    item: tuple, cached_state: Callable[[str], str | None], full_state: Callable[[str], str | None] | None
+    item: tuple,
+    cached_state: Callable[[str], str | None],
+    full_state: Callable[[str], str | None] | None,
+    state_at: Callable[[str, str, str], str | None] | None = None,
 ) -> tuple[Any, str]:
     """``(the digest *item* names now, what it names)`` for `verify`;
     `_UNKNOWN` for an item of a kind cash does not know."""
@@ -3017,6 +3093,9 @@ def _item_now(
         return _lookup_digest(item[1], item[2], item[3]), what
     if kind == "cached":
         return cached_state(item[1]), f"the cached function {item[1]}"
+    if kind == "cached_at":
+        now = state_at(item[1], item[2], item[3]) if state_at is not None else None
+        return now, f"the cached function {item[1]}"
     if kind == "full_state" and full_state is not None:
         return full_state(item[1]), f"code the classes {item[1]} reads from module data hold"
     return _UNKNOWN, kind

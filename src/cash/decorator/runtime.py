@@ -106,7 +106,7 @@ from .call_state import (
     run_to_completion,
 )
 from .class_data import CLASSES_FOLDED, getter_fill_mark, note_getter_fills
-from .closure_fold import EVERY_PARAMETER, bound_owner, bound_values, defaults_of
+from .closure_fold import EVERY_PARAMETER, SELF_LEFT_TO_CALLER, bound_owner, bound_values, defaults_of
 from .dynamic_sources import (
     Resolution,
     dynamic_sources_fresh,
@@ -162,6 +162,43 @@ CALLEE_STATES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
 #: the full state that check builds of its function is the state before
 #: its body, kept for a miss to store (`Call.full_state`).
 _CHECKED_CALL: contextvars.ContextVar[Any] = contextvars.ContextVar("_cash_checked_call", default=None)
+
+#: The cached function whose found entry is being checked, by a lookup or
+#: by ``explain()``: a ``cached_at`` trace item names its callee by a path
+#: from that function's own instance (`CallRunner._state_at`).
+_CHECKED_SPEC: contextvars.ContextVar[Any] = contextvars.ContextVar("_cash_checked_spec", default=None)
+
+
+def _instance_bound(func: Any) -> Any:
+    """The instance *func* is a method of (``obj.method``), or None for
+    anything else: a function, a method of a class, a C method."""
+    if type(func) is not types.MethodType or type(func.__func__) is not types.FunctionType:
+        return None
+    owner = func.__self__
+    return None if isinstance(owner, type) else owner
+
+
+def _instance_dict(obj: Any) -> dict:
+    """*obj*'s own attributes, read without running its code; {} when it
+    keeps none in a ``__dict__``."""
+    try:
+        attrs = object.__getattribute__(obj, "__dict__")
+    except AttributeError:
+        return {}
+    return attrs if type(attrs) is dict else {}
+
+
+def _class_method(obj: Any, name: str) -> types.FunctionType | None:
+    """The plain function *obj*'s class holds under *name*, first along its
+    MRO, when *obj* holds nothing of its own under that name; else None."""
+    if name in _instance_dict(obj):
+        return None
+    for klass in type(obj).__mro__:
+        namespace = klass.__dict__
+        if name in namespace:
+            found = namespace[name]
+            return found if type(found) is types.FunctionType else None
+    return None
 
 
 class Unkeyable(NamedTuple):
@@ -946,6 +983,24 @@ class KeyBuilder:
         finally:
             HELD_BY_NAME.reset(token)
 
+    def callee_state_by_caller(self, spec: CachedFunction) -> str:
+        """`callee_state` of a cached method with the instance it is bound
+        to left out (`SELF_LEFT_TO_CALLER`): what a ``cached_at`` trace item
+        holds (`code_trace`), for a method served inside a traced call whose
+        own key holds that instance by its content. Built now, with no memo
+        and outside any key build's digests, so neither serves nor keeps a
+        state with the instance in it. Raises what the build raises."""
+        left = SELF_LEFT_TO_CALLER.set(spec.func)
+        held = HELD_BY_NAME.set(self.held_by_name_for(spec))
+        digests = KEY_BUILD_DIGESTS.set(None)
+        try:
+            with state_memo.set_aside():
+                return self._callee_state_now(spec)
+        finally:
+            KEY_BUILD_DIGESTS.reset(digests)
+            HELD_BY_NAME.reset(held)
+            SELF_LEFT_TO_CALLER.reset(left)
+
     def callee_state(self, spec: CachedFunction) -> str:
         """What a call of cached *func_name* depends on besides its arguments,
         as ONE digest: for a cached function another one reaches without a
@@ -1470,6 +1525,11 @@ class CallRunner:
         self._keys = keys
         self._store = store
         self._calls = calls
+        #: Set by `Cash`: whether a cached method was decorated with no
+        #: options, and decorating another instance's as its body would
+        #: (`core._CalleeDecorations`), for a ``cached_at`` trace item
+        #: (`_state_at`). None: no such item is recorded or served.
+        self.callee_decorations: Any = None
         self._files = files
         self._purity = purity
         self._rng = rng
@@ -1705,7 +1765,7 @@ class CallRunner:
                         "since the entry was stored",
                     )
             with hit_memo.probe_round():
-                changed = code_trace.verify(items, self._cached_state, self._full_closure_state)
+                changed = code_trace.verify(items, self._cached_state, self._full_closure_state, self._state_at)
             if changed is not None:
                 # Kept for a call that needs none too, as a check beside the
                 # key: then nothing was picked by name.
@@ -1732,6 +1792,87 @@ class CallRunner:
             return self._keys.callee_state(spec)
         except Exception:  # noqa: BLE001 - fails closed: a state that cannot be built is not the one recorded
             return None
+
+    @contextlib.contextmanager
+    def checking(self, spec: CachedFunction) -> Iterator[None]:
+        """Check entries of *spec*'s calls in this block: a ``cached_at``
+        trace item finds its callee from *spec*'s instance (`_state_at`)."""
+        token = _CHECKED_SPEC.set(spec)
+        try:
+            yield
+        finally:
+            _CHECKED_SPEC.reset(token)
+
+    def _state_at(self, func_name: str, path: str, method: str) -> str | None:
+        """The state of cached method *func_name* now, without its instance
+        (`KeyBuilder.callee_state_by_caller`), for a ``cached_at`` trace
+        item: the instance is the one at *path* in the instance the checked
+        function is bound to (itself for ``""``), the method its class's
+        *method*, decorated with no options as the body would. None when
+        any of that is not so, or the checked function's key does not hold
+        its instance by content (`PurityChecks.bound_by_content`), which is
+        what holds the callee's instance in its place."""
+        spec, decorations = _CHECKED_SPEC.get(), self.callee_decorations
+        if spec is None or decorations is None:
+            return None
+        owner = _instance_bound(spec.func)
+        if owner is None:
+            return None
+        try:
+            if not any(name == "self" and value is owner for name, value in self._purity.bound_by_content(spec.func)):
+                return None
+            target = owner if path == "" else _instance_dict(owner).get(path)
+            fn = _class_method(target, method) if target is not None else None
+            if fn is None:
+                return None
+            callee = decorations.decorate(types.MethodType(fn, target))
+            if callee is None or callee.name != func_name:
+                return None
+            return self._keys.callee_state_by_caller(callee)
+        except Exception:  # noqa: BLE001 - fails closed: a state that cannot be built is not the one recorded
+            return None
+
+    def _callee_at(self, spec: CachedFunction) -> tuple | None:
+        """What a ``cached_at`` item of *spec*, a cached method served now
+        inside a traced call, is recorded from (`code_trace.note_cached_hit`):
+        ``(this runner, its instance, its method's name, its state without
+        the instance)``; None for anything but a method of its instance's
+        class, decorated on this `Cash` with no options."""
+        decorations = self.callee_decorations
+        owner = _instance_bound(spec.func)
+        if decorations is None or owner is None:
+            return None
+        name = spec.func.__func__.__name__
+        if _class_method(owner, name) is not spec.func.__func__ or not decorations.plain(spec):
+            return None
+
+        def state() -> str | None:
+            try:
+                return self._keys.callee_state_by_caller(spec)
+            except Exception:  # noqa: BLE001 - fails closed: no state, the item is not recorded
+                return None
+
+        return (self, owner, name, state)
+
+    def _trace_owner(self, spec: CachedFunction) -> tuple | None:
+        """For a traced call of a method whose key holds its instance by
+        content (`PurityChecks.bound_by_content`): ``(this runner, the
+        instance, its attributes now)``, so that a cached method served in
+        the body, bound to the instance or to one of those attributes still
+        holding the object it held now, is checked from there
+        (`code_trace.note_cached_hit`). None otherwise."""
+        if self.callee_decorations is None:
+            return None
+        owner = _instance_bound(spec.func)
+        if owner is None:
+            return None
+        try:
+            attrs = _instance_dict(owner)
+            if not any(name == "self" and value is owner for name, value in self._purity.bound_by_content(spec.func)):
+                return None
+        except Exception:  # noqa: BLE001 - fails closed: no owner, served methods get their full state
+            return None
+        return (self, owner, dict(attrs))
 
     def _full_closure_state(self, func_name: str) -> str | None:
         """`KeyBuilder.full_closure_state` of cached function *func_name*
@@ -1972,6 +2113,7 @@ class CallRunner:
         if pt is not None:
             _phases.close_window(pt, window)
         checked_token = _CHECKED_CALL.set((spec, call))
+        spec_token = _CHECKED_SPEC.set(spec)
         parts_token = CALL_VALUE_PARTS.set(call.value_parts)
         try:
             hit = self._try_get_cached(
@@ -1991,6 +2133,7 @@ class CallRunner:
             )
         finally:
             CALL_VALUE_PARTS.reset(parts_token)
+            _CHECKED_SPEC.reset(spec_token)
             _CHECKED_CALL.reset(checked_token)
         call.cash_overhead = _perf_counter() - overhead_t0
         if pt is not None:
@@ -2005,6 +2148,7 @@ class CallRunner:
                     plain_getattr(spec.func, "__code__", None),
                     self._cached_state(func_name),
                     call.metadata.code_trace,
+                    self._callee_at(spec),
                 )
             self._replay_argument_rng(func_name, args, kwargs, call.metadata)
             self._calls.note_effectiveness(
@@ -2876,7 +3020,11 @@ class CallRunner:
             # and ended outside the body's time: setting the recorder up
             # (installing it, on a process's first call) is cash's cost.
             call.trace_unit = (
-                code_trace.begin(watch_globals=call.needs_trace, surface=call.narrowed and not call.needs_trace)
+                code_trace.begin(
+                    watch_globals=call.needs_trace,
+                    surface=call.narrowed and not call.needs_trace,
+                    owner=self._trace_owner(spec),
+                )
                 if call.traced
                 else None
             )

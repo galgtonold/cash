@@ -4,6 +4,7 @@ instance it is bound to, its helpers' captures -- into its key."""
 from __future__ import annotations
 
 import ast
+import contextvars
 import functools
 import hashlib
 import inspect
@@ -30,8 +31,8 @@ from ..jit_functions import jit_identity, jit_python_function
 from ..source_reading import getsource, getsourcelines
 from ..tracking.randomness import rng_carrier_kind
 from ..value_types import IMMUTABLE_VALUE_TYPES
-from .arg_hashing import CODE_VALUE_TYPES, is_opaque
-from .call_state import CAPTURE_WATCH, KEY_BUILD_DIGESTS, KeyBuildFailed, shared_value_part
+from .arg_hashing import CODE_VALUE_TYPES, CONTENT_KEYED, ContentKeyed, is_opaque
+from .call_state import CAPTURE_WATCH, KEY_BUILD_DIGESTS, KeyBuildFailed, keep_value_part, shared_value_part
 from .function_identity import code_fingerprint, hash_callable_source
 from .key_values import (
     SYNC_TYPES,
@@ -252,6 +253,16 @@ def waived_use_filter(func: Callable, tree: ast.AST) -> Callable[[ast.AST], bool
 #: `defaults_of`'s *leave_out* for a ``key=`` function: what it returns
 #: stands for every argument, defaults included.
 EVERY_PARAMETER: frozenset[str] = frozenset({"*"})
+
+#: The value part under which `ClosureFold.fold_bound_self` keeps whether a
+#: hook stood for anything in the instance it hashed (`keep_value_part`).
+BOUND_SELF_HOOKED = "bound self hooked"
+
+#: The bound method whose instance `ClosureFold.fold_bound_self` leaves out
+#: of the state being built: a cached method served inside a traced call,
+#: checked by its caller's own key, which holds that instance by its content
+#: (`KeyBuilder.callee_state_by_caller`). None: every instance is folded.
+SELF_LEFT_TO_CALLER: contextvars.ContextVar[Any] = contextvars.ContextVar("cash_self_left_to_caller", default=None)
 
 
 def _left_out(name: str, leave_out: frozenset[str]) -> bool:
@@ -1714,6 +1725,9 @@ class ClosureFold:
         instances stay distinct) but process-local; a one-shot warning points
         at ``register_hasher``.
         """
+        if func is SELF_LEFT_TO_CALLER.get():
+            # Keyed by the caller (`SELF_LEFT_TO_CALLER`): a mark in its place.
+            return hashlib.sha256(f"{state_hash}:boundself:by-caller".encode("utf-8")).hexdigest()
         if is_user_callable_instance(func):
             # `cash.cache(Scaler(2))`: the instance is its own `self`, and
             # what its code reads besides is the class's
@@ -1734,7 +1748,7 @@ class ClosureFold:
             # By value alone, as the key build of the same call took it
             # (`shared_value_part`): the full state the call is checked on
             # before its body hashed the same instance again.
-            self_hash = shared_value_part("bound self", owner, None, lambda: self._args.hash_payload((owner,), {}))
+            self_hash = shared_value_part("bound self", owner, None, lambda: self._bound_self_hash(owner))
         except (TypeError, pickle.PicklingError, AttributeError, OverflowError) as e:
             owner_type = class_name(type(owner))
             self._notices.warn_once(
@@ -1753,6 +1767,25 @@ class ClosureFold:
             )
             self_hash = f"selfid:{id(owner)}"
         return hashlib.sha256(f"{state_hash}:boundself:{self_hash}".encode("utf-8")).hexdigest()
+
+    def _bound_self_hash(self, owner: Any) -> str:
+        """*owner*'s hash as an argument's, noting for the rest of the call
+        whether a hook stood for anything in it (`BOUND_SELF_HOOKED`), so
+        `PurityChecks.bound_by_content` need not hash it again. Not inside
+        the hashing of the call's arguments, whose own note a hook in it
+        must reach."""
+        outer = CONTENT_KEYED.get()
+        if outer is not None and outer.armed:
+            return self._args.hash_payload((owner,), {})
+        content = ContentKeyed()
+        content.armed = True
+        token = CONTENT_KEYED.set(content)
+        try:
+            digest = self._args.hash_payload((owner,), {})
+        finally:
+            CONTENT_KEYED.reset(token)
+        keep_value_part(BOUND_SELF_HOOKED, owner, None, content.hooked)
+        return digest
 
 
 def _state_item(fn: Any) -> tuple:
