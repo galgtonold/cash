@@ -80,6 +80,10 @@ class Step:
 
 
 def test_a_fold_that_raises_runs_the_call_uncached(cash_instance, monkeypatch):
+    # Unrecorded, the key folds the argument's class by all its code, the
+    # fold broken below; recorded, it holds the class by its surface.
+    monkeypatch.setenv("CASH_TRACE", "0")
+
     @cash_instance.cache(assume_safe=True)
     def f(step):
         return step.run()
@@ -95,6 +99,29 @@ def test_a_fold_that_raises_runs_the_call_uncached(cash_instance, monkeypatch):
     cash_instance._code._code_surface_cache.clear()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        assert f(Step()) == 1
+    assert "KEY-BUILD-FAILED" in _codes(caught)
+    assert f.cache_info()["hits"] == 0
+
+
+def test_a_recorded_call_whose_arguments_reads_cannot_be_folded_is_not_stored(cash_instance, monkeypatch):
+    """Recorded, the key holds the argument's class by its surface, and a
+    miss folds what its code reads before the body, for what that fold
+    watches across it. When that fold raises, the call is not stored, and
+    says so."""
+    monkeypatch.setenv("CASH_TRACE", "1")
+
+    @cash_instance.cache(assume_safe=True)
+    def f(step):
+        return step.run()
+
+    def broken(*_a, **_k):
+        raise RuntimeError("cannot read that code")
+
+    monkeypatch.setattr(cash_instance._code_args, "_carrier_read_global_parts", broken)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert f(Step()) == 1
         assert f(Step()) == 1
     assert "KEY-BUILD-FAILED" in _codes(caught)
     assert f.cache_info()["hits"] == 0

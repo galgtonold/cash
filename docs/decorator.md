@@ -365,7 +365,7 @@ last use; `cash inspect --function NAME` lists one function's entries. See the
 With a bare `@cash.cache`, a call recomputes when anything in the first list
 changed. The second list is what cash does not see, and what to do about it.
 
-<!-- claim: cash/dependency_state.py:DependencyStateHasher.compute @1738c84b, cash/decorator/runtime.py:CallRunner._analyze_dependencies @6f5bcbac, cash/decorator/globals_fold.py:GlobalsFold.fold_read_globals @cb57665a, cash/decorator/code_args.py:CodeArgs.fold_code_args @9fa8167b, cash/decorator/runtime.py:KeyBuilder.held_by_name_for @f5d8cae7, cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @a23ef80f, cash/decorator/library_reads.py:changed @ce3f9810 -->
+<!-- claim: cash/dependency_state.py:DependencyStateHasher.compute @1738c84b, cash/decorator/runtime.py:CallRunner._analyze_dependencies @6f5bcbac, cash/decorator/globals_fold.py:GlobalsFold.fold_read_globals @cb57665a, cash/decorator/code_args.py:CodeArgs.fold_code_args @9fa8167b, cash/decorator/runtime.py:KeyBuilder.held_by_name_for @c344ac5b, cash/tracking/trace_items.py:keyed_without_its_code @352356fb, cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @a23ef80f, cash/decorator/library_reads.py:changed @ce3f9810 -->
 <div class="grid cards" markdown>
 
 -   **Tracked for you: a change recomputes**
@@ -403,7 +403,15 @@ changed. The second list is what cash does not see, and what to do about it.
       installs on a pandas or polars class: an accessor, a namespace, a
       function patched onto `pd.DataFrame`, whether the frame is an
       argument, sits inside one or is made in the body; on another
-      library's class, when the value is an argument of that class. A table of plain
+      library's class, when the value is an argument of that class. An
+      object of a class of yours passed in, or the object a cached method
+      is bound to, counts as one reached through module data does: by its
+      data, its class's name, bases and method names, its properties and
+      dunder methods in full, plus the code of the methods the call runs.
+      A class whose objects are hashed through code of its own (a
+      `__getstate__`, `__reduce__` or `__getattr__`, a `dict` or `list`
+      base), or that holds a class attribute its own code writes (a
+      counter, a registry), counts by all its code. A table of plain
       functions is keyed once per version of it: a hit on a table of 1000
       handlers costs about 3 ms, not a re-analysis of each handler.
     - A **file** read by a
@@ -575,7 +583,7 @@ the last step.
 
 <!-- claim: cash/decorator/code_args.py:CodeArgs.fold_code_args @9fa8167b, cash/decorator/runtime.py:KeyBuilder.build @89847a2a -->
 An object passed in is keyed by all of its content and by the code of its
-class. With one `Params` holding both the signal settings and the trading
+class that the call runs. With one `Params` holding both the signal settings and the trading
 costs, a new fee value, or a new cost field, reruns every signal search,
 although `signals` never reads a cost. Give each function only the fields it
 uses:
@@ -906,7 +914,7 @@ entry. That holds whenever the seed was set: before the function was
 decorated, or before `import cash` in the same script. A function
 whose own body seeds the stream is not keyed by where the caller left it.
 
-<!-- claim: cash/decorator/rng.py:replay_rng_state @42b65738, cash/decorator/runtime.py:CallRunner.finish_miss @29e60c65 -->
+<!-- claim: cash/decorator/rng.py:replay_rng_state @42b65738, cash/decorator/runtime.py:CallRunner.finish_miss @04492bea -->
 The same holds for a generator in a module global that the body draws from
 (`rng = np.random.default_rng(42)` at module level, `rng.normal()` inside): the
 key includes where `rng` stands, and a hit moves `rng` on to where the computed
@@ -1268,7 +1276,7 @@ call), returns the wrapper made the first time, with its counters; so does
 a method read again from the same instance (`cash.cache(self.fit)`). Other
 parameters, or a function whose code changed, get a new wrapper.
 
-<!-- claim: cash/decorator/explain.py:Explainer.explain @832d249b, cash/decorator/explain.py:Explainer._absent_entry @28c80c9d, cash/decorator/explain.py:callee_to_pass_in @eadc3715 -->
+<!-- claim: cash/decorator/explain.py:Explainer.explain @bb123cdf, cash/decorator/explain.py:Explainer._absent_entry @28c80c9d, cash/decorator/explain.py:callee_to_pass_in @eadc3715 -->
 **`f.explain(*args, **kwargs)`** says whether that call would hit, and why. It
 does not run the function, change the counters or write anything:
 

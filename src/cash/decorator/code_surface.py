@@ -64,7 +64,7 @@ def _defaults_pin(functions: list[Any]) -> tuple | None:
     return tuple(pin)
 
 
-def _codes_now(owners: list[Any]) -> tuple:
+def codes_now(owners: list[Any]) -> tuple:
     """The code objects *owners* run now (`code_objects_of`), in one tuple:
     what a memo entry per object holds against a ``__code__`` set in place
     (`cash.code_swaps.settable`). Each owner's code is noted as folded by
@@ -307,7 +307,7 @@ class CodeSurface:
         # the first call (networkx's ``argmap``) keeps the object, and the
         # entry described the stub it replaced.
         if cached is not None and cached[0] == _defaults_pin(cached[1]):
-            codes = _codes_now(cached[1] or [obj])
+            codes = codes_now(cached[1] or [obj])
             if len(codes) == len(cached[3]) and all(map(operator.is_, codes, cached[3])):
                 return cached[2]
         # A function can reach itself through its own defaults: networkx's
@@ -351,7 +351,7 @@ class CodeSurface:
         if digest is None:
             return None
         # What the call is checked against after its body (`code_swaps`).
-        codes = _codes_now(layers or [obj])
+        codes = codes_now(layers or [obj])
         if build is not None and record is not None:
             build[item] = (obj, digest, record)
         # An object on a cycle is not memoized: its digest depends on where

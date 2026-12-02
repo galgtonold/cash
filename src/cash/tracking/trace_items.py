@@ -36,9 +36,11 @@ unverified.
 
 from __future__ import annotations
 
+import abc
 import builtins
 import contextlib
 import contextvars
+import copyreg
 import dataclasses
 import dis
 import functools
@@ -444,9 +446,16 @@ class _Digester:
             self._alias(v)
             return
         if t is dataclasses.Field:
+            # What the field declares, its metadata included: a structured
+            # output's description of a field is what the call sends.
             h.update(b"field")
             self.feed(v.default)
             self.feed(v.default_factory)
+            self.feed(v.name)
+            self.feed(v.type)
+            for flag in (v.init, v.repr, v.hash, v.compare, getattr(v, "kw_only", None)):
+                self.feed(flag if type(flag) in (bool, type(None)) else class_name(type(flag)))
+            self.feed(v.metadata)
             return
         from ..jit_functions import jit_python_function
 
@@ -872,6 +881,11 @@ def class_surface_digest(cls: type) -> str | None:
         # One no module of the user's holds (made by ``exec``, or inside a
         # function), which no trace item finds again by name.
         return None
+    if not keyed_without_its_code(cls):
+        # Hashing an instance for the key runs code of the class's own
+        # (a pickling hook, a container base calling ``items()``): that
+        # code decides the key, so it is keyed in full.
+        return None
     parts = []
     for klass in class_mro(cls):
         if is_user_type(klass):
@@ -884,15 +898,113 @@ def class_surface_digest(cls: type) -> str | None:
     return hashlib.blake2b("|".join(parts).encode(), digest_size=12).hexdigest()
 
 
+#: What an instance's class may define that runs when cash hashes the
+#: instance for a key, or that decides what it reads: pickle's hooks and
+#: cash's own, an attribute lookup of its own, a class of its own, and the
+#: copy hooks. Code of the user's that runs while the key is built is no
+#: code a trace of the body sees, so a class holding one is keyed by all
+#: its code (`keyed_without_its_code`).
+KEY_HOOKS = frozenset(
+    {
+        "__reduce__",
+        "__reduce_ex__",
+        "__getstate__",
+        "__getnewargs__",
+        "__getnewargs_ex__",
+        "__cash_key__",
+        "__getattr__",
+        "__getattribute__",
+        "__class__",
+        "__copy__",
+        "__deepcopy__",
+    }
+)
+#: Methods a class runs when it is built or given state, never when an
+#: instance is hashed or used (as `class_data._NOT_USE_DUNDERS`, less the
+#: hooks above).
+_BUILD_DUNDERS = frozenset(
+    {
+        "__init__",
+        "__new__",
+        "__init_subclass__",
+        "__set_name__",
+        "__class_getitem__",
+        "__post_init__",
+        "__setattr__",
+        "__delattr__",
+        "__setitem__",
+        "__delitem__",
+        "__del__",
+        "__setstate__",
+    }
+)
+_HEAPTYPE = 1 << 9
+
+
+def keyed_without_its_code(cls: type) -> bool:
+    """Can an instance of *cls* be keyed by its surface, its data, and the
+    code it runs when used without a call naming it
+    (`class_data.implicit_access_functions`, which such a key folds in
+    full)? That holds when hashing an instance runs nothing else of the
+    class: its metaclass is ``type`` or ``ABCMeta``; every base is written
+    in Python (a ``dict`` or ``list`` base is pickled through ``items()``
+    or ``iter()``, which a subclass may override); no class it derives from
+    but ``object`` defines a `KEY_HOOKS` method; a base that is not the
+    user's defines no dunder method an instance runs when used, which
+    could call one of the user's by name, and the user's define each such
+    method as a function, not a callable object; no class attribute is a
+    descriptor of the user's, whose ``__get__`` runs on a read; and
+    ``copyreg`` has no reducer for it. Asked again each time: a member
+    rebound in place keeps the namespace's size."""
+    if type(cls) is not type and type(cls) is not abc.ABCMeta:
+        return False
+    if cls in copyreg.dispatch_table:
+        return False
+    return _decide_keyed_without_code(cls, class_mro(cls))
+
+
+def _decide_keyed_without_code(cls: type, mro: tuple) -> bool:
+    for klass in mro:
+        if klass is object:
+            continue
+        if not klass.__flags__ & _HEAPTYPE:
+            return False
+        own = class_dict(klass)
+        if any(name in own for name in KEY_HOOKS):
+            return False
+        user = is_user_type(klass)
+        for name, member in list(own.items()):
+            if isinstance(name, str) and name.startswith("__") and name.endswith("__"):
+                if callable(member) and name not in _BUILD_DUNDERS:
+                    if not user or type(member) not in (types.FunctionType, staticmethod, classmethod):
+                        # A library's operator may call a method of the
+                        # user's by name; a callable object set as one
+                        # runs code no implicit function names.
+                        return False
+            if (
+                not isinstance(member, type)
+                and type(member) not in (types.FunctionType, staticmethod, classmethod, property)
+                and is_user_type(type(member))
+                and any(
+                    d in class_dict(k) for k in class_mro(type(member)) for d in ("__get__", "__set__", "__delete__")
+                )
+            ):
+                return False
+    return True
+
+
 def _own_surface(cls: type) -> str:
-    """What *cls* itself holds, by `class_surface_digest`'s rules."""
+    """What *cls* itself holds, by `class_surface_digest`'s rules; opaque
+    when it holds an attribute its own code writes (`class_state_names`)."""
+    from ..decorator.class_data import class_state_names
+
     token = SURFACE.set(True)
     try:
         h = hashlib.blake2b(digest_size=12)
         d = _Digester(h)
         d.types.add(id(cls))
         d.open.add(id(cls))
-        return _class_digest(cls, h, d, surface=True)
+        return _class_digest(cls, h, d, surface=True, state=class_state_names(cls))
     except Exception:  # noqa: BLE001 - a class that breaks on being read
         return "opaque:" + class_qualname(cls)
     finally:
@@ -999,6 +1111,10 @@ def _plain_method_kind(value: Any) -> str | None:
 
     if plain(value):
         return "def"
+    if _cached_method(value) is not None:
+        # A ``@cash.cache`` method: served, its call leaves a ``cached``
+        # item with its own key in the trace; run, its code items.
+        return "cached" if plain(_cached_method(value)) else None
     if isinstance(value, (staticmethod, classmethod)):
         return class_name(type(value)) if plain(value.__func__) else None
     if type(value) is property:
@@ -1009,7 +1125,39 @@ def _plain_method_kind(value: Any) -> str | None:
     return None
 
 
-def _class_digest(cls: type, h: Any, d: _Digester, *, surface: bool = False) -> str:
+def _cached_method(value: Any) -> Any:
+    """The function under *value* when it is a ``@cash.cache`` wrapper,
+    else None."""
+    from ..decorator.user_code import is_cash_wrapper
+
+    return plain_getattr(value, "__wrapped__", None) if is_cash_wrapper(value) else None
+
+
+def _plain_method_names(value: Any) -> str:
+    """For a plain method (`_plain_method_kind`): the module and qualified
+    name of each function it holds, and whether that name finds that very
+    function now (`resolve`), as the trace's code item for it would. The
+    surface keys which function a class's name runs; the code item, its
+    code."""
+    fns = [value.__func__] if isinstance(value, (staticmethod, classmethod)) else [value]
+    if _cached_method(value) is not None:
+        fns = [_cached_method(value)]
+    elif type(value) is property:
+        fns = [f for f in (value.fget, value.fset, value.fdel) if f is not None]
+    elif type(value) is functools.cached_property:
+        fns = [value.func]
+    out = []
+    for fn in fns:
+        code = fn.__code__
+        module = fn.__globals__.get("__name__")
+        found = isinstance(module, str) and resolve(module, code.co_qualname, {}, "\x00")[0] is code
+        out.append(f"{module}:{code.co_qualname}:{'found' if found else 'unnamed'}")
+    return ",".join(out)
+
+
+def _class_digest(
+    cls: type, h: Any, d: _Digester, *, surface: bool = False, state: frozenset[str] = frozenset()
+) -> str:
     from ..decorator.loop_leftovers import leftover_value, set_loop_leftovers
 
     h.update(",".join(f"{class_module(c)}.{class_qualname(c)}" for c in class_mro(cls)).encode())
@@ -1025,9 +1173,19 @@ def _class_digest(cls: type, h: Any, d: _Digester, *, surface: bool = False) -> 
         kind = _plain_method_kind(value) if surface else None
         if kind is not None:
             # By name: the code items of the call's trace check the
-            # methods that ran.
-            h.update(b"method:" + kind.encode())
+            # methods that ran. Which function the name holds goes in
+            # too (`_plain_method_names`): a code item finds a method by
+            # its qualified name, so ``area = _area_v1`` bound to another
+            # function, or a name whose function that qualified name no
+            # longer finds, must not leave this digest alone.
+            h.update(b"method:" + kind.encode() + b":" + _plain_method_names(value).encode())
             continue
+        if name in state:
+            # A class attribute its own code writes (a counter, a registry):
+            # its value is state, left out of the class's data, and what it
+            # starts as is in the class body, whose code a surface does not
+            # hold. Keyed by all its code.
+            raise _Opaque
         if name in leftovers:
             # What a class-body loop over a set left: which set, not which
             # element its iteration order ended on.
@@ -1037,6 +1195,11 @@ def _class_digest(cls: type, h: Any, d: _Digester, *, surface: bool = False) -> 
         # different order in another process (from a set) made a class
         # that had not changed read as changed every time.
         got = _sub_digest(value, d)
+        if got is None and surface:
+            # By its surface a class leaves its methods to the trace, which
+            # sees neither what this holds nor code reached through it: a
+            # value that cannot be digested keeps the class out of it.
+            raise _Opaque
         h.update(b"opaque:" + class_qualname(type(value)).encode() if got is None else got.encode())
     return h.hexdigest()
 

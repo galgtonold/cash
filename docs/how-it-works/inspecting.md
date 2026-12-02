@@ -9,7 +9,7 @@ terminal.
 
 ## Asking a decorated function
 
-<!-- claim: cash/decorator/explain.py:Explainer.explain @832d249b -->
+<!-- claim: cash/decorator/explain.py:Explainer.explain @bb123cdf -->
 `func.explain(*args, **kwargs)` answers "would a call with these arguments hit,
 and why?" without calling the function, changing its counters or writing
 anything:

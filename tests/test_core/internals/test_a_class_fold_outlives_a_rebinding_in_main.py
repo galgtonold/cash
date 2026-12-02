@@ -29,6 +29,16 @@ pytestmark = [
     pytest.mark.skipif(not class_memo.ENABLED, reason="the class memo needs the C extension's world watch"),
 ]
 
+
+@pytest.fixture(autouse=True)
+def _keyed_by_all_its_code(monkeypatch):
+    """Unrecorded (``CASH_TRACE=0``), a call keys an argument's class by all
+    its code, the fold remembered here. Recorded, it holds the class by its
+    surface and checks the methods that ran
+    (`tests/test_core/code_identity/test_an_argument_s_class_is_keyed_by_the_methods_that_ran.py`)."""
+    monkeypatch.setenv("CASH_TRACE", "0")
+
+
 _MODULE = """
 import __main__ as _main_module
 
@@ -168,7 +178,8 @@ def test_a_class_defined_in_the_script_sees_a_rebinding_there(tmp_path):
     """The script's own class reads ``__main__``: every rebinding there is
     seen, ``low`` (named by ``self.low``, rebound by the loop) included."""
     (tmp_path / "main.py").write_text(_SCRIPT, encoding="utf-8")
-    assert run_python("main.py", cwd=tmp_path).stdout.strip().endswith("ok")
+    out = run_python("main.py", cwd=tmp_path, env={"CASH_TRACE": "0"})
+    assert out.stdout.strip().endswith("ok")
 
 
 def test_the_world_moved_only_in_the_namespaces_named(tmp_path, mod, main_ns):

@@ -36,6 +36,11 @@ class Sampler:
     def __init__(self, k):
         self.k = k
 
+    def __getstate__(self):
+        # Its own pickling hook keys it by all its code, the fold the
+        # class memo remembers, with the call recorded too.
+        return self.__dict__
+
     def run(self, x):
         return scale(x) + self.k
 

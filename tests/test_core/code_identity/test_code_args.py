@@ -215,7 +215,13 @@ def _define(mod, body, name="S"):
 
 
 @pytest.fixture()
-def c(tmp_path):
+def c(tmp_path, monkeypatch):
+    """A Cash whose calls' bodies are not recorded (``CASH_TRACE=0``): the
+    key then holds a passed class by all its code, which is what these
+    tests edit without the body running it. With the record on, the key
+    holds such a class by its surface and the record checks the methods
+    that ran (`test_an_argument_s_class_is_keyed_by_the_methods_that_ran`)."""
+    monkeypatch.setenv("CASH_TRACE", "0")
     return CashCls(cache_dir=str(tmp_path))
 
 

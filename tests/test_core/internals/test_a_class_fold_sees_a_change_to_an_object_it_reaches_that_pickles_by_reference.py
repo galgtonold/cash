@@ -45,6 +45,11 @@ def find_table():
 
 
 class Model:
+    def __getstate__(self):
+        # Its own pickling hook keys it by all its code, the fold the
+        # class memo remembers, with the call recorded too.
+        return self.__dict__
+
     def predict(self, x):
         return x * find_table().scale
 """

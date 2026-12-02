@@ -938,7 +938,7 @@ class Explainer:
             cache_key,
             CacheMetadata.from_dict(raw_metadata),
             frozen_args,
-            lambda: self._keys.carried_helpers_digest(cf, args, kwargs),
+            lambda: self._keys.carried_code_digest(cf, args, kwargs),
         )
         if answer.would_hit and cf.arg_key is not None:
             self._note_matched_by(cf, args, kwargs, built, raw_metadata, answer.details)

@@ -2295,14 +2295,14 @@ string while the call ran (a library's compiler, as numba's is, building it
 once per compile): the next call may not build it, so it is keyed and
 checked as any other.
 
-<!-- claim: cash/decorator/runtime.py:CallRunner._refuse_unrecorded @71216f5f, cash/decorator/runtime.py:KeyBuilder.carried_helpers_digest @644fc4f2 -->
+<!-- claim: cash/decorator/runtime.py:CallRunner._refuse_unrecorded @fce552d1, cash/decorator/runtime.py:KeyBuilder.carried_code_digest @22413734 -->
 The same warning comes for a call that was handed code (an object whose
 methods it calls, a function passed in) that calls helpers of yours, when
 nothing recorded what the call ran (it returns an iterator, whose code runs
 after the call, or another tool holds the monitoring ids) and cash could not
-read those helpers either. Normally such an entry is stored with a digest of
-them, which every lookup builds again; only when that fails does the call run
-uncached.
+read that code either. Normally such an entry is stored with a digest of all
+the code its arguments carry and the helpers it calls, which every lookup
+builds again; only when that fails does the call run uncached.
 
 <!-- claim: cash/analysis/helper_walk.py:HelperWalk._note_decided_at_run_time @33512d71 -->
 With `CASH_TRACE=0` the same warning names an

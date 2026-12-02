@@ -115,6 +115,21 @@ def class_surface_functions(cls: type) -> list[types.FunctionType]:
     return [f for f in found if not (id(f) in seen or seen.add(id(f)))]
 
 
+def class_state_names(cls: type) -> frozenset[str]:
+    """The attributes the code of *cls* stores or mutates in place
+    (`bytecode_written_attrs` over `class_surface_functions`): a class-level
+    counter or registry, state and not an input, left out of its class data
+    (`ClassDataFold._class_code`) and of its surface
+    (`trace_items.class_surface_digest`) alike."""
+    written: set[str] = set()
+    for fn in class_surface_functions(cls):
+        code = plain_getattr(fn, "__code__", None)
+        if isinstance(code, types.CodeType):
+            for scope in iter_code_scopes(code):
+                written |= bytecode_written_attrs(scope)
+    return frozenset(written)
+
+
 #: Dunder methods that build, copy, pickle or change an instance: what an
 #: instance runs when it is USED -- an operator, ``[]``, ``in``, ``with``,
 #: ``format`` -- is every other one (`implicit_access_functions`).

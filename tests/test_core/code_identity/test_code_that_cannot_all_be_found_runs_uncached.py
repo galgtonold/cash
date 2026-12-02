@@ -113,7 +113,10 @@ class Model:
 def test_argument_code_whose_references_never_end_runs_uncached(tmp_path, monkeypatch):
     """Each lookup makes a new function that looks one up: the reference walk
     from an argument's code cannot finish, and a key of the part it saw
-    (four references, before) is not a key of the code that runs."""
+    (four references, before) is not a key of the code that runs. Unrecorded
+    (``CASH_TRACE=0``): recorded, the key holds the class by its surface and
+    the record names the code that ran."""
+    monkeypatch.setenv("CASH_TRACE", "0")
     monkeypatch.setattr(code_refs, "MAX_CODE_REF_TARGETS", 40)  # the real bound only costs time
     monkeypatch.syspath_prepend(str(tmp_path))
     name = f"_endless_refs_{tmp_path.name}"
@@ -172,7 +175,9 @@ def test_an_annotation_that_cannot_be_followed_is_not_skipped():
         sys.modules.pop(name, None)
 
 
-def test_a_class_whose_annotations_cannot_be_followed_runs_uncached():
+def test_a_class_whose_annotations_cannot_be_followed_runs_uncached(monkeypatch):
+    # Unrecorded: the key then follows the classes the annotations name.
+    monkeypatch.setenv("CASH_TRACE", "0")
     name = "_cash_test_annotation_refs_call"
     try:
         module = _annotated_module(name)

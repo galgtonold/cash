@@ -38,6 +38,7 @@ from .arg_hashing import is_opaque, is_plain_data
 from .call_state import CARRIER_LOOKUPS, KeyBuildFailed, held_by_name
 from .class_data import class_surface_functions, implicit_access_functions
 from .closure_fold import CLASS_BODY_CELLS
+from .code_surface import codes_now
 from .library_versions import held_library_versions
 from .module_identity import namespace_module
 from .user_code import cached_function_in, is_user_code_object
@@ -825,9 +826,17 @@ class CodeArgs:
         parts: list[str] = []
         if seen_carriers is None:
             seen_carriers = set()
+        # For a call whose body is recorded, a class of the user's an
+        # argument carries is keyed by its surface and data, and the trace
+        # checks the code of each of its methods that ran (`HELD_BY_NAME`).
+        by_name = held_by_name()
         names: frozenset[str] | None = None
         for param, value in (*((None, a) for a in args), *kwargs.items()):
-            parts.extend(self.carrier_parts(value, func_name, param, seen_carriers, owner_code))
+            parts.extend(
+                self.carrier_parts(
+                    value, func_name, param, seen_carriers, owner_code, by_name=by_name, accept_code=True
+                )
+            )
             if func is None or type(value) in CODELESS_PRIMS or issubclass(type(value), (type, types.ModuleType)):
                 continue
             if names is None:
@@ -835,7 +844,9 @@ class CodeArgs:
             if names:
                 for cls in _accessor_classes(type(value)):
                     for name, carrier in self._installed_code(cls, names):
-                        for part in self.carrier_parts(carrier, func_name, param, seen_carriers, owner_code):
+                        for part in self.carrier_parts(
+                            carrier, func_name, param, seen_carriers, owner_code, by_name=by_name, accept_code=True
+                        ):
                             parts.append(f"installed:{name}:{part}")
         if func is not None:
             # A frame need not be an argument to run what a project installs
@@ -849,7 +860,9 @@ class CodeArgs:
                     names = self._attribute_names(func, report)
                 if names:
                     for name, carrier in self._family_installed_code(family, names):
-                        for part in self.carrier_parts(carrier, func_name, None, seen_carriers, owner_code):
+                        for part in self.carrier_parts(
+                            carrier, func_name, None, seen_carriers, owner_code, by_name=by_name, accept_code=True
+                        ):
                             parts.append(f"installed:{name}:{part}")
         return parts
 
@@ -981,6 +994,7 @@ class CodeArgs:
         owner_code: Any = None,
         env_entries: set | None = None,
         by_name: bool = False,
+        accept_code: bool = False,
     ) -> list[str]:
         """Key parts for the user code *value* carries: each carrier's code and
         what that code reads. One walk for an argument and a data global.
@@ -1000,6 +1014,13 @@ class CodeArgs:
         checks the code of each method that ran and what it read
         (`HELD_BY_NAME`): a class of the user's is keyed by its surface and
         its data (`_held_class_carrier_parts`), not by all its code.
+        *accept_code*: such a class reached through an argument has its
+        code noted as folded (`cash.code_swaps.note_owner`) all the same:
+        what a call reaches through its arguments it runs with or without
+        a lookup by name, so the strict trace of a call that needs one
+        judges it as the full key would have (`code_trace.build`'s
+        *accepted*), and a method whose ``__code__`` is set while the call
+        runs keeps the call from being stored, as before.
         """
         if seen_carriers is None:
             seen_carriers = set()
@@ -1026,9 +1047,16 @@ class CodeArgs:
                 continue
             if by_name and isinstance(carrier, type) and is_user_code_carrier(carrier):
                 surface = self._code.held_class_surface(carrier)
-                if surface is not None:
+                held = (
+                    None
+                    if surface is None
+                    else self._held_class_carrier_parts(carrier, func_name, param, owner_code, env)
+                )
+                if held is not None:
                     parts.append(f"{carrier_name(carrier)}:{surface}")
-                    parts.extend(self._held_class_carrier_parts(carrier, func_name, param, owner_code, env))
+                    parts.extend(held)
+                    if accept_code:
+                        self._note_accepted(carrier)
                     continue
             digest = self._carrier_surface_hash(carrier)
             if digest is not None:
@@ -1145,16 +1173,33 @@ class CodeArgs:
 
     def _held_class_carrier_parts(
         self, carrier: type, func_name: str, param: str | None, owner_code: Any, env: set
-    ) -> list[str]:
-        """`_user_carrier_parts` for a class module data holds, keyed by its
-        surface: its data (`ClassDataFold.class_parts`), not what its
-        functions read, nor their captures or helpers, which the trace
-        checks for each that ran; the environment variables its code reads
-        and its lookups by name, as for any carrier."""
+    ) -> list[str] | None:
+        """`_user_carrier_parts` for a class an argument or module data
+        holds, keyed by its surface: its data (`ClassDataFold.class_parts`),
+        not the code of its methods, nor what they read, capture or call,
+        which the trace checks for each that ran; the environment variables
+        its code reads and its lookups by name, as for any carrier.
+
+        Except the code an instance runs without a call naming it (a
+        property, an operator, ``==``, ``len()``), which hashing the
+        instance for the key may run before any trace starts
+        (`_implicit_code_parts`): keyed in full. None when that code
+        cannot be keyed: the class is then keyed by all its code."""
+        implicit = self._implicit_code_parts(carrier, func_name, owner_code)
+        if implicit is None:
+            return None
         parts = [
             f"argclass:{label}:{h}"
             for label, h in self._classes.class_parts(carrier, func_name, owner_code=owner_code, by_name=True)
         ]
+        parts.extend(implicit)
+        met = _LIBRARY_CODE_MET.get()
+        if met is not None:
+            # Its bases of a library's run as the full fold's would: their
+            # library's version is keyed.
+            for base in class_mro(carrier):
+                if base is not object and not self._is_user_instance_class(base):
+                    met[id(base)] = base
         env |= self._carrier_environment_reads(carrier)
         lookups = self.carrier_lookups(carrier)
         if lookups:
@@ -1163,6 +1208,38 @@ class CodeArgs:
                 pending.extend(lookups)
             self._warn_untrackable_in_carrier_once(carrier, lookups, func_name, param)
         self._warn_ambient_in_carrier_once(carrier, func_name, param)
+        return parts
+
+    def _note_accepted(self, carrier: type) -> None:
+        """Note *carrier*'s code as folded by the key being built
+        (`carrier_parts`'s *accept_code*, `codes_now`), as its full fold
+        notes it. What its code reads is folded on a miss, before the body
+        (`CallRunner._watch_carried_reads`)."""
+        codes_now([carrier])
+
+    def _implicit_code_parts(self, carrier: type, func_name: str, owner_code: Any) -> list[str] | None:
+        """Key parts for the functions an instance of *carrier* runs without
+        a call naming them (`implicit_access_functions`: property getters,
+        the dunder methods an operator or a builtin runs), each folded as a
+        function an argument carries is -- its code and the user code it
+        names, what it reads, what it captured -- and the helpers they
+        reach: what `trace_items.keyed_without_its_code` leaves of the
+        class's code that hashing an instance can run. None when one has
+        no code surface."""
+        functions = [fn for fn in implicit_access_functions(carrier) if is_user_code_object(fn)]
+        parts: list[str] = []
+        for fn in functions:
+            digest = self._code.code_surface_hash(fn)
+            if digest is None:
+                return None
+            parts.append(f"implicit:{carrier_name(fn)}:{digest}")
+            parts.extend(self._carrier_read_global_parts(fn, func_name, owner_code))
+            parts.extend(self._function_capture_parts(fn))
+        if functions:
+            digests = self._values.reached_helper_digests(functions)
+            if digests:
+                payload = ",".join(f"{q}={d}" for q, d in sorted(digests.items()))
+                parts.append(f"implicit-helpers:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}")
         return parts
 
     def _verify_carrier(self, carrier: Any, func_name: str, param: str | None, owner_code: Any, entry: tuple) -> None:

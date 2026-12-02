@@ -151,7 +151,7 @@ def unreadable(self, spec, args, kwargs):
     raise RuntimeError("cannot read the helpers")
 
 
-KeyBuilder.carried_helpers_digest = unreadable
+KeyBuilder.carried_code_digest = unreadable
 """
 
 

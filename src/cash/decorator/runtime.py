@@ -212,9 +212,9 @@ class Unkeyable(NamedTuple):
 _UNBOUND = object()
 _UNHASHABLE = MissReason(MissKind.UNHASHABLE, "an argument could not be hashed, so there is no key to look up")
 _KEY_FAILED = MissReason(MissKind.KEY_FAILED, "building the key raised")
-#: The item an entry stored without a trace holds for the helpers of code
-#: the call's arguments carried (`KeyBuilder.carried_helpers_digest`).
-CARRIED_HELPERS = "carried_helpers"
+#: The item an entry stored without a trace holds for the code the call's
+#: arguments carried, folded in full (`KeyBuilder.carried_code_digest`).
+CARRIED_CODE = "carried_code"
 _HANDED = MissReason(
     MissKind.HANDED,
     "an argument is a function of yours, or holds one, that changes state when called, so the call ran uncached",
@@ -926,8 +926,8 @@ class KeyBuilder:
 
     @staticmethod
     def held_by_name_for(spec: CachedFunction) -> bool:
-        """Is a call of *spec* keyed with the classes of module data by their
-        surface (`HELD_BY_NAME`)? When its body is recorded and its entry
+        """Is a call of *spec* keyed with the classes of module data and of
+        its arguments by their surface (`HELD_BY_NAME`)? When its body is recorded and its entry
         served on that record (`code_trace.on`): not for a coroutine, whose
         body other tasks' code runs in the middle of, nor for a generator,
         whose body runs after the call, unrecorded."""
@@ -936,14 +936,16 @@ class KeyBuilder:
             inspect.iscoroutinefunction(func) or inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func)
         )
 
-    def carried_helpers_digest(self, spec: CachedFunction, args: tuple, kwargs: dict, call: Call | None = None) -> str:
-        """One digest of the helpers that code the arguments carry reaches
-        (`CodeArgs._carrier_helper_parts`), "" when there are none. The key
-        of a recorded call leaves those to its trace; an entry stored
-        without one holds this digest instead, and a lookup builds it again
-        from its own arguments (`CallRunner.entry_verdict`). Built as for an
-        unrecorded call (`HELD_BY_NAME` off), which keys them. Raises what
-        the fold raises.
+    def carried_code_digest(self, spec: CachedFunction, args: tuple, kwargs: dict, call: Call | None = None) -> str:
+        """One digest of the code the arguments carry, folded as for an
+        unrecorded call (`HELD_BY_NAME` off): each class of the user's by
+        all its code, what that code reads and the helpers it reaches
+        (`CodeArgs._code_arg_parts`); "" when they carry none. The key of
+        a recorded call holds those classes by their surface and leaves
+        their methods, and the helpers of all such code, to its trace; an
+        entry stored without one holds this digest instead, and a lookup
+        builds it again from its own arguments (`CallRunner.entry_verdict`).
+        Raises what the fold raises.
 
         With *call*, the call whose key was just built, what that build
         hashed is taken from it (`BuiltKey.digests`): a helper's captured
@@ -956,23 +958,23 @@ class KeyBuilder:
             digests_token = KEY_BUILD_DIGESTS.set(call.key_digests)
             watch_token = CAPTURE_WATCH.set(call.capture_watch)
         try:
-            parts = self._code_args._code_arg_parts(
-                args,
-                kwargs,
-                spec.name,
-                plain_getattr(func, "__code__", None),
-                func,
-                self._registry.report_for(func, spec.name),
-            )
+            report = self._registry.report_for(func, spec.name)
+            owner_code = plain_getattr(func, "__code__", None)
+            seen: set[int] = set()
+            parts = self._code_args._code_arg_parts(args, kwargs, spec.name, owner_code, func, report, seen)
+            # A bound method's ``self``, which the key folds as one more
+            # argument (`KeyBuilder._build_now`).
+            bound, owner = bound_owner(func)
+            if bound:
+                parts.extend(self._code_args._code_arg_parts((owner,), {}, spec.name, owner_code, func, report, seen))
         finally:
             if reuse:
                 CAPTURE_WATCH.reset(watch_token)
                 KEY_BUILD_DIGESTS.reset(digests_token)
             HELD_BY_NAME.reset(token)
-        helpers = sorted({part for part in parts if "helpers:" in part})
-        if not helpers:
+        if not parts:
             return ""
-        return hashlib.sha256(":".join(helpers).encode("utf-8")).hexdigest()
+        return hashlib.sha256(":".join(sorted(set(parts))).encode("utf-8")).hexdigest()
 
     def full_closure_state(self, spec: CachedFunction) -> str:
         """`callee_state` with every class of module data keyed by all its
@@ -1723,8 +1725,8 @@ class CallRunner:
         *quiet* leaves out the warnings the file check gives, for
         ``explain()``. *needs_trace*: the call picks code by a run-time name, so
         an entry without a trace of what it ran is not served. *carried*
-        builds the digest of the helpers that code the call's arguments
-        carry reaches (`KeyBuilder.carried_helpers_digest`), for an entry
+        builds the digest of the code the call's arguments carry, in full
+        (`KeyBuilder.carried_code_digest`), for an entry
         stored with one; without it such an entry is not served. Raises
         ``TypeError``/``KeyError`` on metadata that does not validate.
         """
@@ -1755,18 +1757,18 @@ class CallRunner:
         if not self._chunks_are_intact(cache_key, metadata):
             return MissReason(MissKind.INCOMPLETE, "a chunk of the stored result is missing")
         if metadata.code_trace is not None:
-            items = [item for item in metadata.code_trace if item[0] != CARRIED_HELPERS]
+            items = [item for item in metadata.code_trace if item[0] != CARRIED_CODE]
             for item in metadata.code_trace:
-                if item[0] != CARRIED_HELPERS:
+                if item[0] != CARRIED_CODE:
                     continue
                 try:
                     now = carried() if carried is not None else None
-                except Exception:  # noqa: BLE001 - fails closed: helpers that cannot be read again are not served on
+                except Exception:  # noqa: BLE001 - fails closed: code that cannot be read again is not served on
                     now = None
                 if now != item[-1]:
                     return MissReason(
                         MissKind.RAN,
-                        "a helper of code its arguments carry changed, or could not be read, "
+                        "code its arguments carry, or a helper of it, changed, or could not be read, "
                         "since the entry was stored",
                     )
             with hit_memo.probe_round():
@@ -2134,7 +2136,7 @@ class CallRunner:
                 call.needs_trace and not call.trace_for_unread,
                 (args, kwargs),
                 call.content_keyed,
-                lambda: self._keys.carried_helpers_digest(spec, args, kwargs, call),
+                lambda: self._keys.carried_code_digest(spec, args, kwargs, call),
             )
         finally:
             CALL_VALUE_PARTS.reset(parts_token)
@@ -2177,6 +2179,8 @@ class CallRunner:
                 handed.ran_body = False
                 self._hand_back_entry(call, hit, call.metadata, getattr(call.metadata, "storage", None))
         else:
+            if call.narrowed:
+                self._watch_carried_reads(spec, call, args, kwargs)
             if call.narrowed and call.full_state is None:
                 # What an entry stored without a trace of its own is checked
                 # on (`_closure_check`), built now, before the body, as the
@@ -2417,7 +2421,7 @@ class CallRunner:
             call.needs_trace and not call.trace_for_unread,
             (call.args, call.kwargs),
             call.content_keyed,
-            lambda: self._keys.carried_helpers_digest(spec, call.args, call.kwargs, call),
+            lambda: self._keys.carried_code_digest(spec, call.args, call.kwargs, call),
         )
         if hit is CACHE_MISS:
             return CACHE_MISS
@@ -3195,19 +3199,20 @@ class CallRunner:
             call.closure_check = trace
             if untraced and is_one_shot_iterator(res):
                 return self._untraced(spec, call, untraced, res)
-            # And the helpers of code its arguments carry, which no state
-            # segment holds: the entry keeps their digest, which a lookup
-            # builds again from its own arguments.
+            # And the code its arguments carry, which its key holds by
+            # the classes' surface and no state segment holds: the entry
+            # keeps its digest in full, which a lookup builds again from
+            # its own arguments.
             if not untraced:
                 try:
-                    carried = self._keys.carried_helpers_digest(spec, args, kwargs, call)
-                except Exception:  # noqa: BLE001 - fails closed: helpers that cannot be read are not stored on
+                    carried = self._keys.carried_code_digest(spec, args, kwargs, call)
+                except Exception:  # noqa: BLE001 - fails closed: code that cannot be read is not stored on
                     left = self._refuse_unrecorded(spec, unrecorded or "nothing recorded what it ran")
                     if is_one_shot_iterator(res):
                         return self._unstored(spec, call, left, res)
                 else:
                     if carried:
-                        trace = [*trace, (CARRIED_HELPERS, spec.name, carried)]
+                        trace = [*trace, (CARRIED_CODE, spec.name, carried)]
                         call.closure_check = trace
         # A generator is handed straight back, wrapped, and cached only once
         # the caller has drained it. Draining it here instead meant a streamed
@@ -3324,6 +3329,10 @@ class CallRunner:
             refusal = self._refuse_untraced(spec, untraced)
         if refusal is None and left:
             refusal = left
+        if refusal is None and call.carried_unread:
+            # What the code its arguments carry reads was not watched across
+            # the body: a change the call made there would go unseen.
+            refusal = self._refuse_unwatched(spec, call.carried_unread)
         if refusal is None and not replayable(run.carriers_moved + run.arg_carriers_moved):
             # A hit must leave the generator where the body did, or the
             # caller's next draw repeats what this call drew. One only a
@@ -3498,6 +3507,33 @@ class CallRunner:
         the fold is built before the body then."""
         sets = function_sets()
         return None if sets is None else (sets, frozenset(sys.modules.copy()))
+
+    def _watch_carried_reads(self, spec: CachedFunction, call: Call, args: tuple, kwargs: dict) -> None:
+        """Before the body of a missed call whose key held its arguments'
+        classes by their surface: fold what their code reads, as their full
+        fold does (`KeyBuilder.carried_code_digest`), for what that fold
+        watches across the body (`CAPTURE_WATCH`, `watched_identities`) and
+        notes as folded (`FOLDED_CODE`). A call that binds an attribute of a
+        global such code reads to an equal new object, or moves a value it
+        reads, is then not stored, as with the class keyed in full. On a
+        miss only: a hit runs no body, and its key and trace check what the
+        methods that ran read. Quiet: the key build warned of what it met.
+        When the fold raises, the call is not stored (`carried_unread`)."""
+        watch_token = CAPTURE_WATCH.set(call.capture_watch)
+        folded_token = FOLDED_CODE.set(call.folded_code) if call.folded_code is not None else None
+        quiet_token = _EXPLAINING.set(True)
+        try:
+            self._keys.carried_code_digest(spec, args, kwargs, call)
+        except Exception as e:  # fails closed: not stored
+            logger.debug("[PURITY] %s: the arguments' code reads could not be folded", spec.name, exc_info=True)
+            call.carried_unread = f"what the code its arguments carry reads could not be read ({class_name(type(e))})"
+            return
+        finally:
+            _EXPLAINING.reset(quiet_token)
+            if folded_token is not None:
+                FOLDED_CODE.reset(folded_token)
+            CAPTURE_WATCH.reset(watch_token)
+        call.watch_identities = self._purity.watched_identities(spec.func, call.capture_watch)
 
     def _late_full_fold(self, spec: CachedFunction, call: Call) -> FoldedCode | None:
         """The code the call's key would fold unnarrowed
@@ -3805,7 +3841,7 @@ class CallRunner:
         """Say once why a call handed code that reaches helpers is not
         stored when nothing recorded what it ran and the digest an
         unrecorded entry holds of them instead could not be built
-        (`KeyBuilder.carried_helpers_digest`)."""
+        (`KeyBuilder.carried_code_digest`)."""
         self._notices.warn_once(
             CashCacheIneffectiveWarning,
             spec.name,
@@ -3818,6 +3854,20 @@ class CallRunner:
             "(`yield`), whose key holds those helpers.",
         )
         return f"code its arguments carry calls helpers, and {why}"
+
+    def _refuse_unwatched(self, spec: CachedFunction, why: str) -> str:
+        """Say once why a call whose arguments' code reads could not be
+        folded before its body (`_watch_carried_reads`) is not stored."""
+        self._notices.warn_once(
+            CashCacheIneffectiveWarning,
+            spec.name,
+            "unwatched_reads:" + why,
+            f"{spec.name} was handed code (a method of an argument, a function passed in), and {why}: "
+            "cash cannot tell whether the call changed what that code reads, so calls like this run uncached.",
+            code="KEY-BUILD-FAILED",
+            fix="report the exception as a bug, with the class that was passed in.",
+        )
+        return why
 
     def _untraced(self, spec: CachedFunction, call: Call, why: str, res: Any) -> Any:
         """Hand back *res* of a traced call that cannot be stored."""

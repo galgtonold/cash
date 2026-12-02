@@ -90,7 +90,7 @@ class BuiltKey(NamedTuple):
     lazy_loads: tuple = ()
     #: What the build hashed once (`KEY_BUILD_DIGESTS`), for a check made
     #: later in the same call to take from instead of hashing it again
-    #: (`KeyBuilder.carried_helpers_digest`).
+    #: (`KeyBuilder.carried_code_digest`).
     digests: Any = None
 
 
@@ -107,6 +107,7 @@ class Call:
         "capture_watch",
         "key_digests",
         "watch_identities",
+        "carried_unread",
         "cache_key",
         "state_hash",
         "ledger",
@@ -163,6 +164,9 @@ class Call:
         #: What the watched globals' attributes were bound to just before the
         #: body ran (`purity_checks.watched_identities`).
         self.watch_identities: dict | None = None
+        #: Why what its arguments' code reads could not be folded before the
+        #: body (`CallRunner._watch_carried_reads`): such a call is not stored.
+        self.carried_unread: str | None = None
         self.cash_overhead = 0.0
         self.outcome: Any = CACHE_MISS
         #: The notebook statement's hand-off this call claimed (`cash.handed_digests`).
@@ -414,8 +418,9 @@ NO_WATCH = object()
 
 #: Is the key being built for a call whose body the code trace records
 #: (`code_trace.on`, a plain function)? Then a class of the user's whose
-#: objects module data holds -- an instance read as ``lib.SVC``, a table of
-#: classes -- is keyed by its surface (`trace_items.class_surface_digest`):
+#: objects module data or the arguments hold -- an instance read as
+#: ``lib.SVC``, a table of classes, an estimator passed in or bound to the
+#: cached method -- is keyed by its surface (`trace_items.class_surface_digest`):
 #: its name, its bases, what it holds, its methods by name. The code of the
 #: methods that run is checked by the trace's code items, so an edit to
 #: one no call runs (``Minimizer.shgo`` beside the ``leastsq`` a fit runs)
