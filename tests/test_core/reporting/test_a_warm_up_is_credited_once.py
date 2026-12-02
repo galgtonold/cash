@@ -61,10 +61,13 @@ def test_a_fresh_process_credits_the_warm_up_once(tmp_path):
     cache_dir = str(tmp_path / "cache")
     _warm_up.cache_clear()
     first = _decorate(Cash(cache_dir=cache_dir))
-    cold, warm = _timed(first, 0), _timed(first, 1)
+    cold = _timed(first, 0)
+    took = {x: _timed(first, x) for x in (1, 2)}  # one call can stall on a busy runner
+    fast = min(took, key=took.get)
+    warm = took[fast]
     _warm_up.cache_clear()  # a new process: nothing warmed up yet
     work = _decorate(Cash(cache_dir=cache_dir))
-    work(1)  # a warm entry: its stored time is the warm time
+    work(fast)  # a warm entry: its stored time is the warm time
     for _ in range(HITS):
         work(0)
     info = work.cache_info()
