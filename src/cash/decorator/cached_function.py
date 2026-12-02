@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from .._annotation_refs import signature_of
 from .._type_memo import class_name
 from .._user_attrs import plain_getattr
 from ..exceptions import SOURCE_RETRIEVAL_ERRORS
@@ -102,7 +103,7 @@ def passthrough_shape(func: Any, wrapped: Any) -> tuple[int, frozenset[str]] | N
     """
     if type(func) is not types.FunctionType:
         return None
-    params = inspect.signature(func, follow_wrapped=False).parameters.values()
+    params = signature_of(func, follow_wrapped=False).parameters.values()
     star = next((p.name for p in params if p.kind is inspect.Parameter.VAR_POSITIONAL), None)
     starstar = next((p.name for p in params if p.kind is inspect.Parameter.VAR_KEYWORD), None)
     node = _def_node(func)
@@ -143,7 +144,7 @@ def follow_passthrough(func: Callable[..., Any]) -> tuple[Any, inspect.Signature
     """
     leading, keywords = 0, frozenset()
     for _ in range(32):
-        own = inspect.signature(func, follow_wrapped=False)
+        own = signature_of(func, follow_wrapped=False)
         wrapped = plain_getattr(func, "__wrapped__", None)
         kinds = {p.kind for p in own.parameters.values()}
         if (
@@ -158,7 +159,7 @@ def follow_passthrough(func: Callable[..., Any]) -> tuple[Any, inspect.Signature
             return func, own, leading, keywords
         leading, keywords = leading + shape[0], keywords | shape[1]
         func = wrapped
-    return func, inspect.signature(func), leading, keywords
+    return func, signature_of(func), leading, keywords
 
 
 def call_signature(func: Callable[..., Any]) -> inspect.Signature:

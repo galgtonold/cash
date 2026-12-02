@@ -408,6 +408,8 @@ class Wrappers:
 
 #: Can a function be made with its keyword-only defaults (Python 3.13+)?
 _MAKES_KWDEFAULTS = sys.version_info >= (3, 13)
+#: Are a function's annotations made when first read (Python 3.14+)?
+_LAZY_ANNOTATIONS = sys.version_info >= (3, 14)
 
 
 def _with_defaults_of(func: Callable, wrapper: Callable) -> Callable:
@@ -438,7 +440,14 @@ def _with_defaults_of(func: Callable, wrapper: Callable) -> Callable:
     made.__qualname__ = wrapper.__qualname__
     made.__module__ = wrapper.__module__
     made.__doc__ = wrapper.__doc__
-    made.__annotations__ = wrapper.__annotations__
+    # From Python 3.14 what makes the annotations is copied (PEP 649):
+    # reading them evaluates them, and one naming a class imported only
+    # under ``TYPE_CHECKING`` raised `NameError` here.
+    annotate = getattr(wrapper, "__annotate__", None) if _LAZY_ANNOTATIONS else None
+    if annotate is not None:
+        made.__annotate__ = annotate
+    else:
+        made.__annotations__ = wrapper.__annotations__
     if hasattr(wrapper, "__type_params__"):
         made.__type_params__ = wrapper.__type_params__
     made.__dict__.update(wrapper.__dict__)

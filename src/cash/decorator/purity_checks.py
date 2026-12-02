@@ -19,6 +19,7 @@ from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from .. import _pandas_compat, _plain_data, identity_refs, value_watch
+from .._annotation_refs import signature_of
 from .._clock import perf_counter as _perf_counter
 from .._paths import MAIN_MODULE_NAMES, resolve_main_module
 from .._type_memo import class_dict, class_dictoffset, class_module, class_mro, class_name, module_of_class, mro_of
@@ -348,7 +349,7 @@ def _outside_objects(func):
         value = globals_.get(name, _MISSING_GLOBAL)
         if value is not _MISSING_GLOBAL:
             named.append(("the module global", name, "the module", value))
-    params = list(inspect.signature(func).parameters) if callable(func) else []
+    params = list(signature_of(func).parameters) if callable(func) else []
     defaults = getattr(func, "__defaults__", None) or ()
     positional = [p for p in params if p not in (getattr(func, "__kwdefaults__", None) or {})]
     for name, value in zip(positional[len(positional) - len(defaults) :], defaults):
@@ -713,7 +714,7 @@ def _found_in(value, targets: dict[int, Any], depth: int) -> int | None:
 def _supplied(func, args, kwargs) -> list[tuple[str, Any]]:
     """``(parameter name, value)`` of what a call was handed."""
     try:
-        names = list(inspect.signature(func).parameters)
+        names = list(signature_of(func).parameters)
     except (TypeError, ValueError):
         names = []
     supplied = [(names[i] if i < len(names) else f"arg{i}", value) for i, value in enumerate(args)]
@@ -2334,7 +2335,7 @@ class PurityChecks:
         """The parameters of *func_name* by name; empty when unreadable."""
         cf = self._registry.cached.get(func_name)
         try:
-            return set(inspect.signature(cf.func).parameters)
+            return set(signature_of(cf.func).parameters)
         except Exception:  # noqa: BLE001 - no signature: no name is known
             return set()
 

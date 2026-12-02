@@ -22,6 +22,7 @@ import ast
 import inspect
 from typing import Any, NamedTuple
 
+from ..._annotation_refs import signature_of
 from ..._type_memo import class_name
 from ..._user_attrs import plain_getattr, static_attr
 
@@ -140,7 +141,7 @@ def call_draws(cls: Any, call: ast.Call) -> bool | None:
         if kw.arg == rule.setting:
             return _verdict(rule, kw.value.value if isinstance(kw.value, ast.Constant) else _UNREAD)
     try:
-        params = list(inspect.signature(cls).parameters.values())
+        params = list(signature_of(cls).parameters.values())
     except (TypeError, ValueError):
         return None
     for i, p in enumerate(params):

@@ -26,6 +26,7 @@ from cash._user_attrs import attribute_or, instance_of, is_routine
 from cash.builtin_calls import HAND_NOTHING_ON
 
 from .. import source_reads
+from .._annotation_refs import signature_of
 from .._memo import STATEMENTS, USER_CALLEES, LruMemo
 from .._type_memo import class_module
 from .._user_attrs import plain_getattr, static_attr, unwrapped
@@ -3112,7 +3113,7 @@ def _helper_hands_it_to_proven_calls(
     if not targets:
         return False
     try:
-        signature = inspect.signature(fn)
+        signature = signature_of(fn)
     except (TypeError, ValueError):
         return False
     params: list[str] = []

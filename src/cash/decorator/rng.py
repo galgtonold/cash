@@ -14,6 +14,7 @@ import types
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from .._annotation_refs import signature_of
 from .._user_attrs import module_file, plain_getattr, static_attr
 from ..analysis.annotations import parse_annotation_line
 from ..analysis.ast_util import walk_tree
@@ -153,7 +154,7 @@ def _random_state_param(callee: Any) -> tuple[int | None, inspect.Parameter | No
     if not file or is_user_path(file):
         return None
     try:
-        params = list(inspect.signature(callee).parameters.values())
+        params = list(signature_of(callee).parameters.values())
     except (TypeError, ValueError):
         return None
     by_name = {p.name: p for p in params}
@@ -868,7 +869,7 @@ class RngWatch:
             if is_param:
                 if bound is None:
                     try:
-                        bound = inspect.signature(func).bind(*args, **kwargs)
+                        bound = signature_of(func).bind(*args, **kwargs)
                         bound.apply_defaults()
                     except (TypeError, ValueError):
                         return

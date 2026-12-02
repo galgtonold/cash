@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import ast
 import builtins
-import inspect
 import types
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -53,6 +52,7 @@ from dataclasses import dataclass
 
 from cash._user_attrs import attribute_or
 
+from .._annotation_refs import signature_of
 from .._user_attrs import static_attr
 from ..analysis.ast_util import copy_tree as _copy_tree
 from .call_key import global_names_reached
@@ -378,7 +378,7 @@ def wrap_eligible_calls(
     """
 
     try:
-        gate_takes_local = gate is not None and "local" in inspect.signature(gate).parameters
+        gate_takes_local = gate is not None and "local" in signature_of(gate).parameters
     except (TypeError, ValueError):
         gate_takes_local = False
 

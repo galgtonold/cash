@@ -16,6 +16,7 @@ other error propagates, so the call that asked runs uncached.
 
 from __future__ import annotations
 
+import inspect
 import re
 import sys
 import types
@@ -32,6 +33,33 @@ try:  # Python 3.14+; resolved once, a failed import costs ~40us per try
     import annotationlib as _annotationlib
 except ImportError:
     _annotationlib = None
+
+
+def signature_of(obj: Any, *, follow_wrapped: bool = True) -> inspect.Signature:
+    """``inspect.signature(obj)``, its annotations not evaluated past what
+    resolves. From Python 3.14 a function's annotations are evaluated when
+    asked for (PEP 649), and ``inspect.signature`` asks: one naming a class
+    imported only under ``TYPE_CHECKING`` raised `NameError` from caching
+    the function. There a name that resolves to nothing stands as an
+    ``annotationlib.ForwardRef``; what resolves is what it was. Before 3.14
+    the annotations were evaluated, or kept as strings, when the function
+    was made, and this is ``inspect.signature``."""
+    if _annotationlib is None:
+        return inspect.signature(obj, follow_wrapped=follow_wrapped)
+    return inspect.signature(obj, follow_wrapped=follow_wrapped, annotation_format=_annotationlib.Format.FORWARDREF)
+
+
+def string_annotations(obj: Any) -> dict[str, str]:
+    """From Python 3.14, *obj*'s annotations as the source writes them
+    (``annotationlib.Format.STRING``), as ``from __future__ import
+    annotations`` keeps them; before it, or when they cannot be had, none."""
+    if _annotationlib is None:
+        return {}
+    try:
+        found = _annotationlib.get_annotations(obj, format=_annotationlib.Format.STRING)
+    except Exception:  # noqa: BLE001 - a broken __annotate__ is not ours to raise
+        return {}
+    return {name: text for name, text in found.items() if isinstance(text, str)}
 
 
 def _raw_annotations(owner: Any) -> dict:

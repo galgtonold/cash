@@ -134,6 +134,10 @@ class _Watch:
         self.shared = False
         self.users = 0
         self.ended = False
+        #: The code of the decorated calls' bodies running in it, and how
+        #: many of each run: what such a body's callees return is what the
+        #: body found, whoever's code the body is (`_returns_to_cash`).
+        self.bodies: dict[types.CodeType, int] = {}
 
 
 _ACTIVE: _Watch | None = None
@@ -382,13 +386,21 @@ def watching_call(fn: Any) -> Iterator[dict[str, str] | None]:
         if watch.past_budget:
             found[UNSEEN] = UNSEEN
         watch.collectors.append(found)
+    body = None
     try:
         func = fn.__func__ if type(fn) is _METHOD else fn
         if type(func) is _FUNCTION and not _is_cash(func.__code__):
-            _arm_users(watch, func.__code__, func.__globals__)
+            body = func.__code__
+            with _LOCK:
+                watch.bodies[body] = watch.bodies.get(body, 0) + 1
+            _arm_users(watch, body, func.__globals__)
         yield found
     finally:
         with _LOCK:
+            if body is not None:
+                left = watch.bodies.pop(body) - 1
+                if left:
+                    watch.bodies[body] = left
             watch.collectors[:] = [held for held in watch.collectors if held is not found]
             watch.users -= 1
             if _SWAPS != swaps or not _ours():
@@ -1585,7 +1597,7 @@ def _on_return(code: types.CodeType, offset: int, retval: Any, _type: type = typ
         # Found by a module's first import: the module's, set up once a
         # process as its registrations are (``process_registries``).
         return None
-    if _returns_to_cash(sys._getframe(1)):
+    if _returns_to_cash(watch, sys._getframe(1)):
         return None
     _THREAD.busy = True
     try:
@@ -1615,7 +1627,7 @@ def _all_scalars(value: Any) -> bool:
 _CALLERS_WALKED = 16
 
 
-def _returns_to_cash(frame: types.FrameType) -> bool:
+def _returns_to_cash(watch: _Watch, frame: types.FrameType) -> bool:
     """Does the code returning in *frame* hand what it returns to cash's own
     code, directly or through library code only? Code armed for its returns
     runs for cash too: ``_GeneratorContextManager.__enter__``, armed once
@@ -1623,9 +1635,12 @@ def _returns_to_cash(frame: types.FrameType) -> bool:
     a nested cached call's own run state into cash's wrapper. What cash
     asks for is not what the body found: noted, it ran past what is read
     (`_too_big`), and kept the call, and each after it that armed that code
-    (`_RETURNERS`), from being stored. The first caller that is the user's
-    or cash's decides; none within `_CALLERS_WALKED` is taken for the
-    user's, so what is returned is noted."""
+    (`_RETURNERS`), from being stored. The first caller that is cash's, the
+    user's, or a decorated call's body (`_Watch.bodies`: a library's
+    function cached as it is, ``cash.cache(lib.f)``, finds what its callees
+    return as the user's would) decides; none within `_CALLERS_WALKED` is
+    taken for the user's, so what is returned is noted."""
+    bodies = watch.bodies
     caller = frame.f_back
     for _ in range(_CALLERS_WALKED):
         if caller is None:
@@ -1633,7 +1648,7 @@ def _returns_to_cash(frame: types.FrameType) -> bool:
         code = caller.f_code
         if _is_cash(code):
             return True
-        if _is_users(code):
+        if _is_users(code) or code in bodies:
             return False
         caller = caller.f_back
     return False

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .. import _verify, _weak, argument_sharing, rewrite_in_place
 from .. import phase_times as _phases
 from .._active import EXPLAINING as _EXPLAINING
+from .._annotation_refs import signature_of
 from .._clock import perf_counter as _perf_counter
 from .._type_memo import class_dictoffset, class_name, class_qualname
 from .._user_attrs import plain_getattr, unwrapped
@@ -2836,7 +2837,7 @@ class CallRunner:
         bind."""
         args, kwargs = arguments
         try:
-            return list(inspect.signature(func).bind(*args, **kwargs).arguments.items())
+            return list(signature_of(func).bind(*args, **kwargs).arguments.items())
         except (TypeError, ValueError):
             return [(None, value) for value in (*args, *kwargs.values())]
 

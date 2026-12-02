@@ -111,7 +111,9 @@ except one the call had read itself before and then changed around it
 is checked on the value the call entered with. What library code hands
 back to cash itself is not something the body found: a nested cached call
 entered from inside a `with` block runs through the same
-`contextlib` `__enter__` the body did. A `ContextVar` holding something
+`contextlib` `__enter__` the body did. A body that is itself a library's
+function (`cash.cache(lib.f)`) finds what its callees return as a body of
+your own does. A `ContextVar` holding something
 other than plain data, an object found by a lookup that cannot be read, or the
 umask where it cannot be read without setting it cannot be compared, and the
 call runs uncached with a
