@@ -70,7 +70,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .._user_attrs import plain_getattr
-from ..analysis.bytecode import DEREF_WRITES, GLOBAL_WRITES
+from ..analysis.bytecode import DEREF_WRITES, GLOBAL_WRITES, instructions
 from ..analysis.mutations import MUTATING_METHODS
 from ..effect_observer import code_waivers, line_waived
 from ..install_paths import is_user_code_file
@@ -151,6 +151,11 @@ class _Scan:
 #: are read once per code object.
 _MEMO: dict[types.CodeType, _Scan] = {}
 _MAX_MEMO = 4096
+#: The opcode bytes of a write to a global or a cell. A scope whose
+#: ``co_code`` holds none of them at an instruction's place (every other
+#: byte; ``co_code`` holds no specialised opcode, and a cache entry's byte
+#: that matches one only sends the scope the long way) writes neither.
+_WRITE_BYTES = frozenset(dis.opmap[name] for name in GLOBAL_WRITES | DEREF_WRITES)
 #: Calls that rebind an attribute, a module's global included, by a string.
 _SETTERS = frozenset({"setattr", "delattr"})
 
@@ -249,10 +254,26 @@ def _scan(code: types.CodeType) -> _Scan:
     reads: set[str] = set()
     dynamic = setters = False
     for scope in iter_code_scopes(code):
-        instructions = list(dis.get_instructions(scope))
-        counters = _counter_loads(instructions)
+        if _WRITE_BYTES.isdisjoint(scope.co_code[::2]):
+            # No global or cell is written here, so no counter, no write and
+            # no lazy load either: only what it reads and how, which the
+            # opcode and argument alone say (`bytecode.instructions`, the
+            # same instructions as `dis` builds, a tenth of the cost). Most
+            # of what a call runs is such code.
+            for opname, argval in instructions(scope):
+                if opname in _NAME_READS and isinstance(argval, str):
+                    reads.add(argval)
+                    if argval in (_DYNAMIC_ATTRS if "ATTR" in opname or opname == "LOAD_METHOD" else _DYNAMIC_NAMES):
+                        dynamic = True
+                    if argval in _SETTERS and "ATTR" not in opname and opname != "LOAD_METHOD":
+                        setters = True
+                elif opname in ("STORE_ATTR", "DELETE_ATTR") and isinstance(argval, str):
+                    attr_writes.add(argval)
+            continue
+        decoded = list(dis.get_instructions(scope))
+        counters = _counter_loads(decoded)
         line = scope.co_firstlineno
-        for index, ins in enumerate(instructions):
+        for index, ins in enumerate(decoded):
             if ins.positions is not None and ins.positions.lineno:
                 line = ins.positions.lineno
             if ins.opname in _NAME_READS and isinstance(ins.argval, str):
