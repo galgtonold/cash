@@ -782,11 +782,12 @@ Adding `ignore=` to a function that already has entries starts new ones:
 the old entries were keyed with the parameter in, so each call runs once
 more, and `explain()` says "it now ignores parameter ...".
 
-<!-- claim: cash/decorator/arg_key.py:annotated_ignores @7326063e -->
+<!-- claim: cash/decorator/arg_key.py:annotated_ignores @04ef51a8 -->
 **`cash.Ignore`** says the same on the parameter itself. A type checker sees
 the type inside, `bool` here; `Annotated[bool, cash.Ignore]` is the same
 marker. String annotations (`from __future__ import annotations`) are read
-too. The list and the annotation add up to one set, and `*args` or
+too, and so are Python 3.14's, evaluated only when read, where one names a
+class imported only under `TYPE_CHECKING`. The list and the annotation add up to one set, and `*args` or
 `**kwargs` can be left out as a whole:
 
 ```python

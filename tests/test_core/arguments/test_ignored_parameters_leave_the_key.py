@@ -9,6 +9,7 @@ raises. The in-place-change check does not look at the ignored ones.
 from __future__ import annotations
 
 import logging
+import sys
 import textwrap
 import warnings
 from typing import Annotated
@@ -349,3 +350,74 @@ def test_an_unreadable_annotation_that_names_ignore_raises_when_decorated(tmp_pa
     (tmp_path / "job.py").write_text(src, encoding="utf-8")
     out = run_python("job.py", cwd=tmp_path).stdout
     assert "RAISED" in out and "'debug'" in out and "ignore=['debug']" in out
+
+
+#: Annotations as the running Python makes them by default: evaluated when
+#: first read from 3.14 on (PEP 649), so a name imported only for type
+#: checkers is fine until something reads them; before 3.14 evaluated when
+#: the function is made, so there the module keeps them as strings.
+_DEFERRED = "" if sys.version_info >= (3, 14) else "from __future__ import annotations\n"
+
+_TYPE_CHECKING_ONLY = """
+import sys
+from typing import TYPE_CHECKING, Annotated
+
+import cash
+
+if TYPE_CHECKING:
+    from decimal import Decimal
+
+
+@cash.cache
+def scale(x: Decimal, debug: cash.Ignore[bool] = False, *, by: Decimal = 1) -> Decimal:
+    return x * by
+
+
+class Pricer:
+    @cash.cache
+    def price(self, x: Decimal) -> Decimal:
+        return x + 1
+
+
+print("VALUES", scale(2, debug=sys.argv[1] == "1"), scale(2, by=3), Pricer().price(4), Pricer().price(4))
+print("HITS", scale.cache_info()["hits"], "MISSES", scale.cache_info()["misses"])
+"""
+
+
+def test_a_name_imported_only_for_type_checkers_is_cached_and_keys_across_processes(tmp_path):
+    """From Python 3.14 a function's annotations are evaluated when read:
+    reading its signature, or copying its annotations onto the wrapper made
+    with its defaults, raised ``NameError`` for ``Decimal``, imported only
+    under ``TYPE_CHECKING``, and caching the function failed. The ``Ignore``
+    beside it still leaves ``debug`` out of the key."""
+    (tmp_path / "job.py").write_text(_DEFERRED + _TYPE_CHECKING_ONLY, encoding="utf-8")
+    first = run_python("job.py", "0", cwd=tmp_path)
+    assert "VALUES 2 6 5 5" in first.stdout, first.stdout + first.stderr
+    assert "HITS 0 MISSES 2" in first.stdout, first.stdout + first.stderr
+    again = run_python("job.py", "1", cwd=tmp_path)
+    assert "HITS 2 MISSES 0" in again.stdout, again.stdout + again.stderr
+
+
+def test_an_ignore_imported_only_for_type_checkers_raises_when_decorated(tmp_path):
+    """``Annotated[bool, Ignore]`` with ``Ignore`` imported only for type
+    checkers cannot be evaluated: cash cannot tell whether it marks
+    ``debug``, and says so, on 3.14 as with string annotations before it."""
+    src = _DEFERRED + textwrap.dedent(
+        """
+        from typing import TYPE_CHECKING, Annotated
+        import cash
+
+        if TYPE_CHECKING:
+            from cash import Ignore
+
+        try:
+            @cash.cache
+            def f(x, debug: Annotated[bool, Ignore] = False):
+                return x
+        except TypeError as e:
+            print("RAISED", e)
+        """
+    )
+    (tmp_path / "job.py").write_text(src, encoding="utf-8")
+    out = run_python("job.py", cwd=tmp_path)
+    assert "RAISED" in out.stdout and "ignore=['debug']" in out.stdout, out.stdout + out.stderr

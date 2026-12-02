@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ast
 import functools
-import inspect
 import logging
 import types
 from collections.abc import Iterable
@@ -19,6 +18,7 @@ from typing import NamedTuple
 
 from cash.control_markers import strip_markers
 
+from ..._annotation_refs import signature_of
 from ...analysis.ast_util import parse_cached, walk_tree
 from ...diagnostics import warn_diagnostic
 from ...exceptions import CashWarning
@@ -1006,7 +1006,7 @@ class RandomnessDetector:
             return None
 
         try:
-            parameters = inspect.signature(func).parameters.values()
+            parameters = signature_of(func).parameters.values()
         except (TypeError, ValueError):  # unintrospectable signature
             return None
 

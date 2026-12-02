@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from .. import _weak
+from .._annotation_refs import signature_of
 from .._memo import CODE_OBJECTS, LruMemo
 from .._plain_data import identity_changed, identity_snapshot
 from .._type_memo import class_mro, class_name, class_qualname
@@ -121,7 +122,7 @@ def bound_values(func: Any) -> list[tuple[str, Any]]:
     try:
         params = [
             p.name
-            for p in inspect.signature(func).parameters.values()
+            for p in signature_of(func).parameters.values()
             if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
         ]
     except (TypeError, ValueError):

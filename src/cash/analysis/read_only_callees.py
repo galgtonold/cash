@@ -14,6 +14,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 
+from .._annotation_refs import signature_of
 from .._type_memo import class_module
 from .._user_attrs import plain_getattr
 
@@ -132,7 +133,7 @@ def _write_positions(fn) -> tuple[int, ...] | None:
     or None when its signature cannot be read (a C function on an older
     numpy): then any argument after the first may be one."""
     try:
-        parameters = inspect.signature(fn).parameters.values()
+        parameters = signature_of(fn).parameters.values()
     except (TypeError, ValueError):
         return None
     positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)

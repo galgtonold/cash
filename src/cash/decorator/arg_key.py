@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Annotated, Any, TypeVar
 
+from .._annotation_refs import string_annotations
 from .._type_memo import class_name
 from .._user_attrs import plain_getattr, unwrapped
 from ..effects import EffectKind, classify_call
@@ -123,11 +124,22 @@ def annotated_ignores(func: Any, sig: inspect.Signature) -> frozenset[str]:
     except Exception:  # noqa: BLE001 - fails closed: any failure: resolve per parameter below
         hints = None
     namespace = _globals_of(owner)
+    # From Python 3.14 an annotation that does not resolve stands as a
+    # ``ForwardRef`` (`signature_of`), inside an ``Annotated`` too: one
+    # whose source mentions ``Ignore`` is evaluated from that source, as
+    # ``from __future__ import annotations`` keeps it.
+    sources = string_annotations(owner) if hints is None else {}
     found = set()
     for name, param in sig.parameters.items():
         ann = param.annotation
         if ann is inspect.Parameter.empty:
             continue
+        source = sources.get(name)
+        if source is not None and not isinstance(ann, str) and re.search(r"\bIgnore\b", source):
+            if _marks_ignore(ann):
+                found.add(name)
+                continue
+            ann = source
         if hints is not None and name in hints:
             hint = hints[name]
         elif isinstance(ann, str):
