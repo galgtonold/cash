@@ -44,6 +44,7 @@ import sys
 import types
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .. import argument_sharing
 from .._type_memo import class_dict, class_module, class_mro, class_name, mro_of
 from .._user_attrs import plain_getattr
 from ..kept_state import joblib_memory_state
@@ -165,7 +166,10 @@ class AttrVerdict(NamedTuple):
         body, *unchanged* says whether they (and what the callable binds)
         hash as before it;
         *shared_outside* and *warn_shared_result* are the share checks of a
-        bound value and of the result, run while the attributes are put back."""
+        bound value and of the result, run while the attributes are put back;
+        *held_outside* says what outside the arguments holds an object the
+        call changed, and raises `argument_sharing.Unknown` when what the
+        call read cannot be known."""
         recorded = recordings(run.args_before)
         if not recorded:
             return None
@@ -200,7 +204,17 @@ class AttrVerdict(NamedTuple):
                         False,
                     )
         for param, change in changes.items():
-            holder = held_outside(change.obj)
+            try:
+                holder = held_outside(change.obj)
+            except argument_sharing.Unknown as unknown:
+                # What the call read is not known, so whether it reached
+                # the object some other way is not either: as found.
+                return verdict(
+                    None,
+                    f"cash cannot tell what else the call read that may hold {param} ({unknown}), "
+                    "so it may have reached it that way",
+                    False,
+                )
             if holder is not None:
                 return verdict(None, f"{holder} also holds {param}, which the call may have reached that way", False)
         result = run.res
