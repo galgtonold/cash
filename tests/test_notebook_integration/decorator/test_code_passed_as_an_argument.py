@@ -184,6 +184,10 @@ def test_an_opaque_notebook_class_does_not_invalidate(nb_runner):
     The unmarked twin in the same kernel is the control: it takes the
     identical edit and must invalidate. Without it, an implementation that
     folded nothing at all would pass the opaque assertion.
+
+    ``takes`` never runs the class's code, so only the full class fold
+    (``CASH_TRACE=0``) keys that code at all; with the trace on, code that
+    did not run is out of the key for both classes alike.
     """
     marked_v1 = "@cash.opaque\nclass Marker:\n    def render(self):\n        return 'M1'\n"
     marked_v2 = "@cash.opaque\nclass Marker:\n    def render(self):\n        return 'M2'\n"
@@ -193,7 +197,7 @@ def test_an_opaque_notebook_class_does_not_invalidate(nb_runner):
     runner = _bare_kernel(
         nb_runner,
         [
-            _DEFS,
+            "import os\nos.environ['CASH_TRACE'] = '0'\n" + _DEFS,
             marked_v1,
             plain_v1,
             "@cash.cache\ndef takes(schema):\n    RAN.append(1)  # @cash:assume-safe\n    return len(RAN)\n",

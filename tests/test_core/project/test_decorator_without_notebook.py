@@ -158,8 +158,10 @@ _INTO_THE_DECORATOR = {
     ("cash.config.schema", "cash.decorator.state_memo"),
     ("cash.effect_observer", "cash.decorator.class_writes"),
     ("cash.kept_state", "cash.decorator.function_identity"),
+    ("cash.tracking.trace_items", "cash.decorator.class_data"),
     ("cash.tracking.trace_items", "cash.decorator.class_memo"),
     ("cash.tracking.trace_items", "cash.decorator.loop_leftovers"),
+    ("cash.tracking.trace_items", "cash.decorator.user_code"),
     ("cash.value_hash", "cash.decorator.arg_hashing"),
 }
 
