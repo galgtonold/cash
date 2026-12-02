@@ -15,7 +15,9 @@ another process.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
+import sys
 import warnings
 
 import pytest
@@ -233,6 +235,55 @@ def test_a_context_manager_around_a_nested_call_keeps_both_cached(levels, around
     assert not [str(w.message) for w in seen if "KEY-LIBRARY-STATE-UNREAD" in str(w.message)]
     assert outer.cache_info()["hits"] == 1
     assert after.cache_info()["hits"] == 1
+
+
+LIBRARY = f"""
+import logging
+
+def lvl(n):
+    return logging.getLogger({NAME!r}).level + n
+"""
+
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    """A module cash takes for a library's (it lives in ``site-packages``)
+    reading the logger, imported under a name of its own."""
+    folder = tmp_path / "site-packages"
+    folder.mkdir()
+    (folder / "cash_ut_lookup_lib.py").write_text(LIBRARY, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(folder))
+    monkeypatch.delitem(sys.modules, "cash_ut_lookup_lib", raising=False)
+    module = importlib.import_module("cash_ut_lookup_lib")
+    yield module
+    sys.modules.pop("cash_ut_lookup_lib", None)
+
+
+def test_a_library_function_cached_as_it_is_reads_the_logger_again(levels, library):
+    """``cash.cache(lib.f)``: the body is a library's, so the first caller
+    of ``getLogger`` that is cash's or the user's was cash's own wrapper,
+    and what the body found was taken for what cash asked for. After
+    ``setLevel`` the call was served the old level."""
+    c = Cash(backend="memory", register_magic=False)
+    cached = c.cache(library.lvl)
+    levels.setLevel(10)
+    assert cached(1) == 11
+    assert cached(1) == 11
+    levels.setLevel(30)
+    assert cached(1) == 31
+    assert cached.cache_info()["hits"] == 1
+
+
+def test_a_cached_library_function_inside_a_cached_call_reads_the_logger_again(levels, library):
+    c = Cash(backend="memory", register_magic=False)
+    inner = c.cache(library.lvl)
+    outer = c.cache(lambda n: inner(n) * 2)
+    levels.setLevel(10)
+    assert outer(2) == 24
+    assert outer(2) == 24
+    levels.setLevel(40)
+    assert outer(2) == 84
+    assert inner(2) == 42
 
 
 SCRIPT = """
