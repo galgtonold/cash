@@ -365,7 +365,7 @@ last use; `cash inspect --function NAME` lists one function's entries. See the
 With a bare `@cash.cache`, a call recomputes when anything in the first list
 changed. The second list is what cash does not see, and what to do about it.
 
-<!-- claim: cash/dependency_state.py:DependencyStateHasher.compute @1738c84b, cash/decorator/runtime.py:CallRunner._analyze_dependencies @6f5bcbac, cash/decorator/globals_fold.py:GlobalsFold.fold_read_globals @cb57665a, cash/decorator/code_args.py:CodeArgs.fold_code_args @3e991bae, cash/decorator/runtime.py:KeyBuilder.held_by_name_for @f5d8cae7, cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @a23ef80f, cash/decorator/library_reads.py:changed @ce3f9810 -->
+<!-- claim: cash/dependency_state.py:DependencyStateHasher.compute @1738c84b, cash/decorator/runtime.py:CallRunner._analyze_dependencies @6f5bcbac, cash/decorator/globals_fold.py:GlobalsFold.fold_read_globals @cb57665a, cash/decorator/code_args.py:CodeArgs.fold_code_args @9fa8167b, cash/decorator/runtime.py:KeyBuilder.held_by_name_for @f5d8cae7, cash/decorator/environment_fold.py:EnvironmentFold._fold_library_versions @a23ef80f, cash/decorator/library_reads.py:changed @ce3f9810 -->
 <div class="grid cards" markdown>
 
 -   **Tracked for you: a change recomputes**
@@ -573,7 +573,7 @@ the last step.
 
 ### Split parameter objects { #split-parameter-objects }
 
-<!-- claim: cash/decorator/code_args.py:CodeArgs.fold_code_args @3e991bae, cash/decorator/runtime.py:KeyBuilder.build @89847a2a -->
+<!-- claim: cash/decorator/code_args.py:CodeArgs.fold_code_args @9fa8167b, cash/decorator/runtime.py:KeyBuilder.build @89847a2a -->
 An object passed in is keyed by all of its content and by the code of its
 class. With one `Params` holding both the signal settings and the trading
 costs, a new fee value, or a new cost field, reruns every signal search,
@@ -1133,7 +1133,7 @@ property of an object of your class that the body reads by a global name
 (`BAG['k']`, `BAG.value`) is read as a helper: a global it changes is reported
 as one the body changes.
 
-<!-- claim: cash/effect_observer.py:EffectObserver @a5e2e88e broad="the observed-effect contract is the class as a whole", cash/decorator/purity_checks.py:PurityChecks.report_observed_effects @987ecb33, cash/effect_observer.py:EffectObserver.record_write @659fb0d2 -->
+<!-- claim: cash/effect_observer.py:EffectObserver @44602800 broad="the observed-effect contract is the class as a whole", cash/decorator/purity_checks.py:PurityChecks.report_observed_effects @987ecb33, cash/effect_observer.py:EffectObserver.record_write @659fb0d2 -->
 cash also **watches the first call**. Library code is not read, so a
 `session.post` or an SDK request is invisible to the analysis above.
 

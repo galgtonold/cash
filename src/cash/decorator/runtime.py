@@ -1220,6 +1220,9 @@ class KeyBuilder:
             if bound:
                 carriers.append(((owner,), {}))
             phase = _phases.sub_begin(_phases.KEY_ARG_CODE) if _phases.ON else None
+            # A carrier one fold put in the key is not folded again by the
+            # next: its parts are in the state already, folded the same.
+            seen_carriers: set[int] = set()
             for carrier_args in carriers:
                 state_hash = self._code_args.fold_code_args(
                     *carrier_args,
@@ -1228,6 +1231,7 @@ class KeyBuilder:
                     owner_code=plain_getattr(func, "__code__", None),
                     func=func,
                     report=self._registry.report_for(func, func_name),
+                    seen_carriers=seen_carriers,
                 )
             if phase is not None:
                 _phases.sub_end(phase)
@@ -2338,7 +2342,9 @@ class CallRunner:
                 earlier = self._first_refusal_warnings.pop(func_name, [])
                 self._verdicts.refused(func_name, key, refusal, [*earlier, *warnings])
             return
-        if not isinstance(refusal, ArgumentRefusal):
+        if not isinstance(refusal, ArgumentRefusal) or refusal.once:
+            # Refused for module-level code it ran (an import, a
+            # compilation), the next call may not run it: checked anew.
             if call.refusal_key is not None:
                 self._verdicts.drop(func_name, call.refusal_key)
             return
@@ -2736,6 +2742,7 @@ class CallRunner:
                 )
         except argument_sharing.Unknown as why:
             shared = f", and cash cannot tell whether it shares memory with what else the call sees: {why}"
+            observer.unknown_once = why.once
         if shared is not None:
             observer.reword(
                 "argument mutation",

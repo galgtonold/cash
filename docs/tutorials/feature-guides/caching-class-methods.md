@@ -93,7 +93,7 @@ See [Custom hashers](custom-hashers.md#registering-a-hasher).
 
 ## Methods that set attributes on `self`
 
-<!-- claim: cash/decorator/attribute_replay.py:AttrVerdict.of @20150573, cash/rewrite_in_place.py:attribute_refusal @0ad90168 -->
+<!-- claim: cash/decorator/attribute_replay.py:AttrVerdict.of @9f4bc16d, cash/rewrite_in_place.py:attribute_refusal @0ad90168 -->
 A method that only sets attributes on `self`, as a model's `fit` does, is
 cached too. The entry keeps the attributes the call set, and a hit sets them
 again on the instance you call it on:

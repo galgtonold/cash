@@ -57,7 +57,18 @@ OWN = "a default or closure value of"
 
 
 class Unknown(Exception):
-    """Why whether an argument shares state cannot be told exactly."""
+    """Why whether an argument shares state cannot be told exactly.
+
+    *once*: the only reason is module-level code the call ran that cash
+    cannot find again (`reads_of`): a module imported while it ran, or code
+    a library compiled and ran then (numba's array expressions, run under
+    the file of the function it compiles). Such code runs when the import
+    or the compilation happens, which a later call, with the module loaded
+    or the compiled code at hand, need not do again."""
+
+    def __init__(self, *args: object, once: bool = False) -> None:
+        super().__init__(*args)
+        self.once = once
 
 
 def _bounds(array: Any) -> tuple[int, int] | None:
@@ -306,7 +317,8 @@ def reads_of(unit: Any, func: Callable, closures: list | None = None) -> tuple[t
     up by a string (`_lookup_reads`). Raises `Unknown` when that cannot be
     known: nothing recorded, code that looks names up by a string in a way
     no read names, or ran on a thread the trace did not follow, or a
-    closure made outside the call. With *closures* (a list), the code of
+    closure made outside the call; with ``once`` when all it cannot know is
+    module-level code no loaded module holds (`Unknown`). With *closures* (a list), the code of
     each closure made outside the call is added to it instead, for a caller
     that looks at what such closures hold now (`closure_values`) and does
     not look the reads up again later."""
@@ -324,10 +336,16 @@ def reads_of(unit: Any, func: Callable, closures: list | None = None) -> tuple[t
     codes.setdefault(func.__code__, (func.__globals__, func.__module__))
     ran = {code.co_qualname for code in codes}
     reads: set[tuple] = {("own",), *_lookup_reads(getattr(unit, "lookups", None) or {})}
+    # Module-level code no module holds: said only once every other code
+    # that ran was looked at, so a reason a later call meets again wins.
+    unheld: str | None = None
     for code, (namespace, module) in codes.items():
         qualname = code.co_qualname
         held = sys.modules.get(module)
         if held is None or plain_getattr(held, "__dict__", None) is not namespace:
+            if code.co_name == "<module>":
+                unheld = unheld or f"it ran {qualname}, whose module cash cannot find again"
+                continue
             raise Unknown(f"it ran {qualname}, whose module cash cannot find again")
         table = name_table(code)
         by_string = sorted(BY_STRING & table.reads)
@@ -343,6 +361,8 @@ def reads_of(unit: Any, func: Callable, closures: list | None = None) -> tuple[t
             reads.add(("global", module, name))
         for chain in table.chains:
             reads.add(("attr", module, chain))
+    if unheld is not None:
+        raise Unknown(unheld, once=True)
     return tuple(sorted(reads))
 
 

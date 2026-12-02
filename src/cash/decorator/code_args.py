@@ -775,6 +775,7 @@ class CodeArgs:
         owner_code: Any = None,
         func: Any = None,
         report: Any = None,
+        seen_carriers: set[int] | None = None,
     ) -> str:
         """Fold user code reached through the arguments into the key.
 
@@ -786,11 +787,17 @@ class CodeArgs:
         Folded into ``state_hash`` rather than ``args_hash`` because this is
         code, and ``state_hash`` is already where code lives: function source,
         ``depends_on``, transitive helpers, module globals read.
+
+        *seen_carriers*, shared by the folds of one key build, holds the
+        carriers an earlier fold of the build put in the key already (see
+        `carrier_parts`): a class a bound method's ``self`` holds that an
+        argument carries too (NiMARE's ``Studyset``, handed to ``_fit`` and
+        kept on the estimator) is folded once, by the first.
         """
         met: dict[int, Any] = {}
         met_token = _LIBRARY_CODE_MET.set(met)
         try:
-            parts = self._code_arg_parts(args, kwargs, func_name, owner_code, func, report)
+            parts = self._code_arg_parts(args, kwargs, func_name, owner_code, func, report, seen_carriers)
         finally:
             _LIBRARY_CODE_MET.reset(met_token)
         if met:
@@ -805,11 +812,19 @@ class CodeArgs:
         return hashlib.sha256(f"{state_hash}:codeargs:{payload}".encode("utf-8")).hexdigest()
 
     def _code_arg_parts(
-        self, args: tuple, kwargs: dict, func_name: str, owner_code: Any, func: Any, report: Any
+        self,
+        args: tuple,
+        kwargs: dict,
+        func_name: str,
+        owner_code: Any,
+        func: Any,
+        report: Any,
+        seen_carriers: set[int] | None = None,
     ) -> list[str]:
         """`fold_code_args`'s parts for the user code the arguments carry."""
         parts: list[str] = []
-        seen_carriers: set[int] = set()
+        if seen_carriers is None:
+            seen_carriers = set()
         names: frozenset[str] | None = None
         for param, value in (*((None, a) for a in args), *kwargs.items()):
             parts.extend(self.carrier_parts(value, func_name, param, seen_carriers, owner_code))

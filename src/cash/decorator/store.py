@@ -44,7 +44,7 @@ from .explain import MissKind, not_persisted_reason
 from .file_deps import never_fresh_reads, snapshot_tracked_deps
 from .iterators import chunk_prefix
 from .purity_checks import held_sentinels, sentinel_ref
-from .refusal_verdicts import ArgumentRefusal
+from .refusal_verdicts import ArgumentRefusal, OnceReason
 from .result_parts import split_by_a_hit
 
 if TYPE_CHECKING:
@@ -395,6 +395,7 @@ class ResultStore:
                 if why
                 else f"it changed its argument{plural} {names} in place, which a hit would not do",
                 unreplayable=bool(why),
+                once=isinstance(why, OnceReason) or observer.unknown_once,
             )
         if refusal is None and self._purity.refuses_identity_held(
             func, func_name, res, call_args, closure_check_budget(cost)

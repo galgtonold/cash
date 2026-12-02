@@ -549,6 +549,11 @@ class EffectObserver:
         #: argument, when that is what keeps it from being stored
         #: (`attribute_replay.AttrVerdict.why`); said in its miss reason.
         self.unreplayable: str | None = None
+        #: Whether what kept a changed argument from being stored with the
+        #: result is only module-level code the call ran that cash cannot
+        #: find again (`argument_sharing.Unknown` with ``once``): the
+        #: refusal keeps no verdict (`ArgumentRefusal`).
+        self.unknown_once = False
 
     # -- lifecycle ---------------------------------------------------------
     def __enter__(self) -> "EffectObserver":
