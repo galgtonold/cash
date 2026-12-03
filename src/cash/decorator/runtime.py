@@ -1572,6 +1572,7 @@ class CallRunner:
 
     def _run_uncached(self, spec: CachedFunction, call: Call, why: MissReason) -> Any:
         """Run a call that has no key, log it as a miss, and hand back its result."""
+        self._note_run_inside_trace(spec)
         note_unentered_body(spec.name)
         # Nothing is stored, so nothing is written back: findings of an
         # argument changed in place stand as they are.
@@ -1838,6 +1839,25 @@ class CallRunner:
             return self._keys.callee_state_by_caller(callee)
         except Exception:  # noqa: BLE001 - fails closed: a state that cannot be built is not the one recorded
             return None
+
+    def _note_run_inside_trace(self, spec: CachedFunction) -> None:
+        """*spec* is about to run its body inside a traced call. Its code is
+        recorded as it runs, but not what else its own key holds: a
+        ``depends_on=`` source, a setting, what its key reads that no code
+        of it names. A call whose key does not reach it by its code (its
+        class held by its surface, `HELD_BY_NAME`) checked none of that,
+        and served a result made from the source's old state. Its state
+        goes in the caller's trace, as when it is served there
+        (`code_trace.note_cached_hit`)."""
+        if not code_trace.active():
+            return
+        code_trace.note_cached_hit(
+            spec.name,
+            plain_getattr(spec.func, "__code__", None),
+            self._cached_state(spec.name),
+            None,
+            self._callee_at(spec),
+        )
 
     def _callee_at(self, spec: CachedFunction) -> tuple | None:
         """What a ``cached_at`` item of *spec*, a cached method served now
@@ -2179,6 +2199,7 @@ class CallRunner:
                 handed.ran_body = False
                 self._hand_back_entry(call, hit, call.metadata, getattr(call.metadata, "storage", None))
         else:
+            self._note_run_inside_trace(spec)
             if call.narrowed:
                 self._watch_carried_reads(spec, call, args, kwargs)
             if call.narrowed and call.full_state is None:
@@ -2295,6 +2316,7 @@ class CallRunner:
         self._notices.replay_warnings(func_name, verdict.get("warnings") or [])
         refused = str(verdict.get("why") or "it changed its arguments in place")
         why = MissReason(MissKind.NOT_STORED, refused)
+        self._note_run_inside_trace(spec)
         note_unentered_body(func_name)
         # Timed as the uncached call's body (`_run_uncached`): reported
         # with the wrapper, the body of every such call counted as cash's.

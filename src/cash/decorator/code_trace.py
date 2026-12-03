@@ -1348,8 +1348,9 @@ def note_cached_hit(
     trace: list | None,
     at: tuple | None = None,
 ) -> None:
-    """A cached function was served inside the traced calls in progress: its
-    body did not run, so what it stands for goes in their traces. *code* is
+    """A cached function was served inside the traced calls in progress, or
+    is about to run there (*trace* None): its state goes in their traces, as
+    its body, when it runs, records only its code. *code* is
     its code: a call whose key already covers it (`static_codes`) leaves the
     state out (`build`). *at*: for a cached method, ``(its runner, its
     instance, its method's name, a callable giving its state without the

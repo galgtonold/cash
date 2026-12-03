@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests._scripts import run_python
 from tests.test_core.code_identity._edited_project import edited_runs
 
 pytestmark = [pytest.mark.core, pytest.mark.timeout(300)]
@@ -479,3 +480,62 @@ def test_a_class_attribute_its_own_code_writes_is_keyed_with_all_its_code(tmp_pa
     assert _value_and_hits(first) == ("1", 0)
     assert _value_and_hits(plain)[0] == "8"
     assert _value_and_hits(after) == ("8", 0)
+
+
+SOURCE = """
+import os
+
+import cash
+from cash import DataSource
+
+
+class Version(DataSource):
+    def get_id(self):
+        return "version"
+
+    def state_token(self):
+        return os.environ["VERSION"]
+
+
+@cash.cache(depends_on=[Version()])
+def load(x):
+    return x
+
+
+class Stage:
+    def loaded(self, x):
+        return load(x)
+"""
+
+SOURCE_MAIN = """
+import cash
+from stage import Stage, load
+
+
+@cash.cache
+def fit(stage, x):
+    return stage.loaded(x)
+
+
+if {warm}:
+    load(1)
+print(fit(Stage(), 1), fit.cache_info()["hits"])
+"""
+
+
+@pytest.mark.parametrize("warm", [False, True], ids=["load runs inside", "load served inside"])
+def test_a_source_of_a_cached_callee_the_methods_reach_is_checked(tmp_path, warm):
+    """``load``'s ``depends_on=`` source is in its own key, which no code
+    item of the caller's trace holds. Whether ``load`` ran inside the call
+    or was served there, a new version recomputes the caller."""
+    (tmp_path / "stage.py").write_text(SOURCE.lstrip("\n"), encoding="utf-8")
+    (tmp_path / "main.py").write_text(SOURCE_MAIN.format(warm=warm).lstrip("\n"), encoding="utf-8")
+
+    def run(version: str) -> tuple[str, int]:
+        return _value_and_hits(
+            run_python("main.py", cwd=tmp_path, cache_dir=tmp_path / "cache", env={"VERSION": version}).stdout
+        )
+
+    assert run("1") == ("1", 0)
+    assert run("1") == ("1", 1)
+    assert run("2") == ("1", 0), "served though the callee's source moved"
