@@ -36,7 +36,7 @@ from cash.kept_state import reduce_counted
 from cash.live_state import is_live_stream
 from cash.value_types import IMMUTABLE_LEAF_TYPES, shapely_geometry_types
 
-from ._type_memo import class_dict, class_flags, class_module, class_mro, class_name
+from ._type_memo import class_dict, class_flags, class_module, class_mro, class_name, namespace_of
 from .loaded_modules import loaded_module
 
 __all__ = ["ClosureCheck", "closure_check_budget", "closures_sharing"]
@@ -411,7 +411,7 @@ _IN_BULK: TypeMemo[bool] = TypeMemo()
 _REDUCE_HOOKS = ("__reduce_ex__", "__reduce__", "__getstate__", "__getnewargs_ex__", "__getnewargs__")
 _HEAP_TYPE = 1 << 9
 #: A class's ``__dict__`` as ``type`` reads it: no metaclass of the user's runs.
-_CLASS_DICT = type.__dict__["__dict__"].__get__
+_CLASS_DICT = namespace_of
 
 
 def _read_in_bulk(kind: type) -> bool:

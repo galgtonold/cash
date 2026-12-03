@@ -40,7 +40,7 @@ from typing import Any
 
 from .. import _weak, kept_state
 from .._paths import is_pseudo_filename
-from .._type_memo import class_flags, mro_of
+from .._type_memo import class_flags, mro_of, namespace_of
 from .._user_attrs import attribute_or, own_dict
 from ..analysis.analysis_budget import ANALYSIS_BUDGET_FLOOR_S
 from ..diagnostics import log_diagnostic, warn_diagnostic
@@ -764,7 +764,7 @@ def _is_descriptor(value: Any) -> bool:
 
 _MISSING = object()
 #: A class's ``__dict__`` as ``type`` reads it: no metaclass's code runs.
-_CLASS_DICT = type.__dict__["__dict__"].__get__
+_CLASS_DICT = namespace_of
 #: The ``__getattribute__`` slot wrappers that are ``object``'s lookup: a C
 #: class that sets it explicitly holds a wrapper of its own for it, which
 #: reads attributes as ``object`` does (``SimpleNamespace`` below Python

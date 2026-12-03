@@ -96,9 +96,28 @@ def per_type(fn: Callable[[type], V]) -> Callable[[type], V]:
     return remembered
 
 
+def _readied_reader(name: str) -> Callable[[type], Any]:
+    """``type``'s own descriptor for *name*, for a real class. A C
+    extension's type that was never readied (numpy 1.26's f2py ``fortran``)
+    gives None there; ``type``'s own lookup readies it first, as a plain
+    ``cls.__mro__`` does, and still runs no metaclass hook of the user's."""
+    read = type.__dict__[name].__get__
+
+    def readied_reader(cls: type) -> Any:
+        value = read(cls)
+        if value is None:
+            return type.__getattribute__(cls, name)
+        return value
+
+    readied_reader.__name__ = readied_reader.__qualname__ = f"readied_{name.strip('_')}"
+    return readied_reader
+
+
 #: The ``__mro__`` of a class as ``type`` reads it: no metaclass of the
 #: user's runs.
-mro_of: Callable[[type], tuple] = type.__dict__["__mro__"].__get__
+mro_of: Callable[[type], tuple] = _readied_reader("__mro__")
+#: The namespace of a real class as ``type`` reads it (``mro_of``'s twin).
+namespace_of: Callable[[type], Any] = _readied_reader("__dict__")
 
 
 def _class_reader(name: str) -> Callable[[Any], Any]:
@@ -112,7 +131,11 @@ def _class_reader(name: str) -> Callable[[Any], Any]:
 
     def class_reader(obj: Any) -> Any:
         if type(obj) is type:
-            return read(obj)
+            value = read(obj)
+            if value is None:
+                # Never readied (see `_readied_reader`).
+                return type.__getattribute__(obj, name)
+            return value
         try:
             # A metaclass may define the name itself, in C (Cython 3.3's
             # ``_common_types_metatype`` gives ``__module__``, where
