@@ -25,15 +25,25 @@ import os, threading, sys
 from concurrent.futures import ThreadPoolExecutor
 import cash
 {setup}
-LOG = os.path.join(os.getcwd(), "runs.log")
+RUNS = os.path.join(os.getcwd(), "runs")
+os.mkdir(RUNS)
 barrier = threading.Barrier({n})
 entered = threading.Barrier({n})
 
 @cash.cache
 def paid_call(x):
-    fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT)  # @cash:assume-safe
-    os.write(fd, b"x")
-    os.close(fd)
+    # One file per run, made with O_EXCL: two appends to one file can land
+    # on the same byte on Windows, whose C runtime seeks to the end and then
+    # writes, so a log's size undercounts runs that overlap.
+    n = 0
+    while True:
+        try:
+            fd = os.open(os.path.join(RUNS, str(n)), os.O_WRONLY | os.O_CREAT | os.O_EXCL)  # @cash:assume-safe
+        except FileExistsError:
+            n += 1
+        else:
+            os.close(fd)
+            break
     try:
         entered.wait({hold})   # still running when the other callers arrive
     except threading.BrokenBarrierError:
@@ -46,7 +56,7 @@ def call(_):
 
 with ThreadPoolExecutor({n}) as ex:
     assert list(ex.map(call, range({n}))) == [1] * {n}
-print("RUNS", os.path.getsize(LOG))
+print("RUNS", len(os.listdir(RUNS)))
 """
 
 
