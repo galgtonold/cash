@@ -103,7 +103,11 @@ SPELLED = {
     "from subprocess import run": (f"run(['sh', '-c', '{_command('c1.txt')}'])", "c1.txt"),
     "import subprocess as sp": (f"sp.check_call(['sh', '-c', '{_command('c2.txt')}'])", "c2.txt"),
     "its output kept": (f"out = sp.check_output(['sh', '-c', '{_command('c3.txt')}; echo done'])", "c3.txt"),
-    "from os import system": (f"system('{_command('c4.txt')}')", "c4.txt"),
+    # ``os.system`` runs its text in the platform's shell, which is cmd.exe on
+    # Windows: there ``sleep 0.4; echo x >> c4.txt`` ran as one command, a
+    # failed ``sleep``, with an empty file for its output. ``sh -c`` as the
+    # other spellings run it, quoted so cmd.exe leaves the ``>>`` to sh.
+    "from os import system": (f"system('sh -c \"{_command('c4.txt')}\"')", "c4.txt"),
     "requests.post": ("r0 = requests.post(U + '/control').status_code", "/control"),
     "from requests import post": ("r1 = post(U + '/from_import', data=b'x').status_code", "/from_import"),
     "urlopen of a POST request": (

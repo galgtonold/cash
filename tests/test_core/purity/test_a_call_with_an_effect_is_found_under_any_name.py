@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import os
 import subprocess
+import sys
 import urllib.request
 
 import pytest
@@ -42,6 +43,9 @@ NAMESPACE = {
     "system": os.system,
     "makedirs": os.makedirs,
     "o": os,
+    # ``posix`` here, ``nt`` on Windows: the module ``os.system`` comes from,
+    # which is also its ``__module__``.
+    "native_os": sys.modules[os.name],
     "requests": requests,
     "rq": requests,
     "post": requests.post,
@@ -58,6 +62,7 @@ ALIASED = [
     ("launch(cmd)", EffectKind.SUBPROCESS, "subprocess.Popen"),
     ("system(cmd)", EffectKind.SUBPROCESS, "os.system"),
     ("o.system(cmd)", EffectKind.SUBPROCESS, "os.system"),
+    ("native_os.system(cmd)", EffectKind.SUBPROCESS, "os.system"),
     ("makedirs(path)", EffectKind.FILE_WRITE, "os.makedirs"),
     ("post(url)", EffectKind.NETWORK_WRITE, "requests.post"),
     ("rq.put(url)", EffectKind.NETWORK_WRITE, "requests.put"),

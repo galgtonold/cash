@@ -10,6 +10,13 @@ the statement's next run collects that first, and what still runs inside it
 is its own -- refused and said (NOTEBOOK-UNSEEN-WRITES), as any function
 it runs that changes what it does not name.
 
+The collections its allocations start free a cycle it made: it
+allocates until they have. A fixed 20,000 freed none of them on Python
+3.14.0 to 3.14.4, whose collector works through the whole heap in steps
+before it reaches new garbage (a few thousand allocations on 3.13 and
+3.14.5; on 3.14.3 about two thirds of the objects alive): in a long test
+run the statement ran without its finalizer, and was stored.
+
 Each callback here changes ``LOG`` (``COUNT``), which the statement's text
 does not name. A ``weakref.finalize`` with a builtin (``LOG.append``) runs no
 code a trace sees: it is told from the call to its callback.
@@ -27,8 +34,18 @@ NODE = "class Node:\n    def __init__(self):\n        self.me = self\n"
 DEL = "    def __del__(self):\n        LOG.append(1)\n"
 
 CASES = {
+    # Allocates until those collections have freed one of its cycles
+    # (``freed`` is their record of that; the cap only ends a run that
+    # never sees it). A cycle every 256 allocations: one that a collection
+    # met still alive, in its own ``__init__``, waits for the collector's
+    # oldest generation, which a full heap reaches seldom.
     "a cycle freed by the collections its allocations start": (
-        "LOG = []\n" + NODE + DEL + "def churn(n):\n    for _ in range(20000):\n        Node()\n    return n"
+        "LOG = []\n"
+        "class Node:\n    def __init__(self, freed):\n        self.me = self\n        self.freed = freed\n"
+        "    def __del__(self):\n        self.freed.append(1)\n        LOG.append(1)\n"
+        "def churn(n):\n    freed = []\n    for i in range(50_000_000):\n        if freed:\n            return n\n"
+        "        if i % 256 == 0:\n            Node(freed)\n        filler = []\n        filler.append(filler)\n"
+        "    raise RuntimeError('no collection freed a cycle')"
     ),
     "a cycle freed by gc.collect()": (
         "import gc\nLOG = []\n" + NODE + DEL + "def churn(n):\n    Node()\n    gc.collect()\n    return n"

@@ -9,7 +9,14 @@ that key held other records, or none, and each ran again, "file changed:
 <cash: file records of ...>", though no file had changed. An
 entry below one kept in memory only now holds those records itself, and a
 real change to the file still runs it again.
+
+How long ``import numpy as np`` took does not count: no entry holds a
+module, so a restart imports it again whatever is on disk. Counted in
+what rebuilding ``raw`` costs, a numpy import of 0.4 s (Windows) wrote
+``raw`` to disk at the end of its cell, and the entry below referred to it.
 """
+
+import re
 
 import pytest
 
@@ -42,9 +49,21 @@ def _write(path, byte: int) -> None:
     path.write_bytes(bytes([byte]) * 1000)
 
 
-def _first_run(nb_runner):
+#: Before cash is on: numpy's import, in the cell below, takes 0.4 s more.
+SLOW_NUMPY_IMPORT = (
+    "import sys as _sys, time as _time\n"
+    "class _SlowNumpy:\n"
+    "    def find_spec(self, name, path=None, target=None):\n"
+    "        if name == 'numpy' and name not in _sys.modules:\n"
+    "            _time.sleep(0.4)\n"
+    "        return None\n"
+    "_sys.meta_path.insert(0, _SlowNumpy())\n"
+)
+
+
+def _first_run(nb_runner, cells=CELLS):
     _write(nb_runner.work_dir / "data.bin", 1)
-    nb_runner.create_notebook(CELLS)
+    nb_runner.create_notebook(cells)
     nb_runner.start_kernel()
     nb_runner.run_all()
     assert "S 40000" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
@@ -79,3 +98,10 @@ def test_the_cells_below_restore_and_a_changed_file_runs_them_again(nb_runner):
     for cell, line in ((4, "S 80000"), (5, "T 160000")):
         out = nb_runner.get_output(cell)
         assert line in out and not shows_cached(out), nb_runner.get_raw_output(cell)
+
+
+def test_a_slow_import_above_the_reader_leaves_it_in_memory_only(nb_runner):
+    _first_run(nb_runner, [SLOW_NUMPY_IMPORT + CELLS[0], *CELLS[1:]])
+    imported = nb_runner.get_raw_output(2)
+    took = re.search(r"import numpy as np\s+\((\d+\.\d+)s\)", imported)
+    assert took and float(took[1]) >= 0.4, f"control: numpy's import ran in the cell, slowly\n{imported}"

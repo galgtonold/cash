@@ -857,6 +857,19 @@ def _only_defines(tree: ast.Module | None) -> bool:
     )
 
 
+def _binds_modules_only(run: StatementRun, namespace: Mapping[str, Any]) -> bool:
+    """Whether *run*'s statement is imports alone that bound modules
+    (``import numpy as np``): no entry can hold a module, so a restart
+    runs it again whatever is on disk, and a value built over it is no
+    costlier to rebuild for the time it took (`RebuildCostLedger.note`).
+    Counted, a numpy import of 0.4 s on a slow disk wrote a 40 MB array
+    read in 0.01 s below it to disk at the end of its cell."""
+    tree = run.tree
+    if tree is None or not tree.body or not all(isinstance(node, (ast.Import, ast.ImportFrom)) for node in tree.body):
+        return False
+    return bool(run.outputs) and all(issubclass(type(namespace.get(name)), types.ModuleType) for name in run.outputs)
+
+
 def _bound_names(tree: ast.AST | None) -> set[str] | None:
     """The names *tree* binds: assigned, defined, imported; None when there
     is no tree to read them from."""
@@ -4376,7 +4389,11 @@ class StatementProcessor:
         self._note_last_run(run, storage)
         self._note_changed_names(run, execution)
         self._rebuild_cost.note(
-            run.cache_key, run.inputs, run.outputs, execution.store_cost, on_disk=any(s != "RAM" for s in storage)
+            run.cache_key,
+            run.inputs,
+            run.outputs,
+            0.0 if _binds_modules_only(run, self.shell.user_ns) else execution.store_cost,
+            on_disk=any(s != "RAM" for s in storage),
         )
 
         run.metrics["total_time"] = _perf_counter() - run.process_start

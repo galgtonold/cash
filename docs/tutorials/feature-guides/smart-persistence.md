@@ -80,7 +80,8 @@ sales["week"].max()` takes milliseconds, but after a restart `sales` may be gone
 and so is everything it was built from. So at the end of each cell, cash adds up
 what rebuilding each value would cost after a restart (the statement plus every
 statement behind it that is not on disk) and writes the value when reading it
-back is cheaper. Only the version the cell ends with is written: a name the cell
+back is cheaper. An import of a module counts for nothing there: a restart runs
+it again whatever is on disk. Only the version the cell ends with is written: a name the cell
 assigns three times is stored once.
 
 <!-- claim: cash/notebook/upstream/simulator.py:NotebookSimulator.plan_cell_run @80ed16ff -->
