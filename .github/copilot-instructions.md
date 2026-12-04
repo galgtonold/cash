@@ -253,6 +253,9 @@ format is cleared on first open.
 - The root conftest points `CASH_CACHE_DIR` at a per-test directory under the
   pytest base temp, and fails a test that leaves `.cash/` in the checkout. A test
   of the default cache location must set or clear `CASH_CACHE_DIR` itself.
+  It also sets `_CASH_TEST_WALK_CEILING` to the base temp: cash's walk up for a
+  project marker, a `pyproject.toml` or an existing `.cash` stops there, so a
+  test's script never finds (or format-clears) a cache above the base temp.
 - Integration tests live in `tests/test_notebook_integration/<feature>/`, one
   folder per feature (`basics`, `loops`, `upstream`, `restart`, `files`,
   `calls`, `language`, ...; each folder's `__init__.py` says what it covers).

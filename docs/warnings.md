@@ -247,7 +247,7 @@ result. For freeing space only, the entries go at the next clear.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashWarning</span>
 
-<!-- claim: cash/_location.py:announce_new_cache_dir @5260de8d, cash/_location.py:_existing_cache_near @e592579d, cash/backends/factory.py:build_backend_from_config @ef844e4c -->
+<!-- claim: cash/_location.py:announce_new_cache_dir @5260de8d, cash/_location.py:_existing_cache_near @d69ebd07, cash/backends/factory.py:build_backend_from_config @ef844e4c -->
 **What happened.** cash created its cache folder for the first time, in the
 default place: the project root above the running script, or beside the
 script when no project is found above it. The message names the folder. When

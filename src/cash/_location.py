@@ -309,6 +309,33 @@ def _marks_project(directory: Path, marker: str) -> bool:
         return False
 
 
+#: Set by cash's own test suite to pytest's base temp: a walk up from a folder
+#: below it (`_upward`) stops there, so a test's scripts never find a project,
+#: a ``pyproject.toml`` or a ``.cash`` outside the folders the test made. A
+#: base temp under ``C:\Temp`` otherwise found, used and format-cleared the
+#: user's own ``C:\Temp\.cash``. Leading underscore: the suite's children
+#: drop inherited ``CASH_*`` settings, and this must reach them.
+WALK_CEILING_ENV = "_CASH_TEST_WALK_CEILING"
+
+
+def _upward(start: Path) -> list[Path]:
+    """*start* and the folders above it, nearest first, up to but not
+    including the walk ceiling (`WALK_CEILING_ENV`) when *start* is below it."""
+    dirs = [start, *start.parents]
+    raw = os.environ.get(WALK_CEILING_ENV)
+    if not raw:
+        return dirs
+    ceilings = {Path(raw)}
+    try:
+        ceilings.add(Path(raw).resolve())
+    except (OSError, RuntimeError):
+        pass
+    for i, d in enumerate(dirs):
+        if d in ceilings:
+            return dirs[:i]
+    return dirs
+
+
 def _home() -> Path | None:
     try:
         return Path.home().resolve()
@@ -343,7 +370,7 @@ def _project_root_above(start: Path, *, existing_cache: bool = False) -> Path | 
     already made there (`_holds_existing_cache`).
     """
     home = _home() if existing_cache else None
-    for d in [start, *start.parents]:
+    for d in _upward(start):
         try:
             if any(_marks_project(d, marker) for marker in PROJECT_MARKERS):
                 return d
@@ -614,7 +641,7 @@ def default_project_config_path(anchor: Path | None = None) -> Path | None:
     """
     if anchor is None:
         anchor = project_anchor()
-    for d in [anchor, *anchor.parents]:
+    for d in _upward(anchor):
         candidate = d / "pyproject.toml"
         if candidate.exists():
             return candidate
@@ -654,7 +681,7 @@ def _existing_cache_near(cache_dir: str) -> str | None:
     except OSError:
         pass
     for start in starts:
-        for d in [start, *start.parents]:
+        for d in _upward(start):
             if d.parent == d or (home is not None and d != home and home.is_relative_to(d)):
                 break
             candidate = d / ".cash"

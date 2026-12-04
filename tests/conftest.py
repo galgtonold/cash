@@ -879,6 +879,7 @@ def pytest_configure(config):
         config.pluginmanager.register(_timeout_phases, "cash-timeout-phases")
     _STALL_WATCHDOG.start()
     _temp_files_under_basetemp(config)
+    _walks_stop_at_basetemp(config)
     # A hint's own error is a debug line in a session; here it is a warning,
     # shown with the test that fails for a hint that never came.
     from cash.notebook.statement import processor
@@ -900,6 +901,24 @@ def pytest_configure(config):
         "filterwarnings",
         "ignore::cash.CashImpurityWarning",
     )
+
+
+def _walks_stop_at_basetemp(config) -> None:
+    """Stop cash's walks up from a test's folders at the pytest base temp.
+
+    A script under ``tmp_path`` looks upward for its project, a
+    ``pyproject.toml`` and an existing ``.cash`` (`cash._location`). With
+    the base temp under ``C:\\Temp``, it found the user's own
+    ``C:\\Temp\\.cash``, cached there and, the format having changed,
+    cleared it. Set in the environment, so every script, worker and kernel
+    a test starts stops there too.
+    """
+    factory = getattr(config, "_tmp_path_factory", None)
+    if factory is None:
+        return
+    from cash._location import WALK_CEILING_ENV
+
+    os.environ[WALK_CEILING_ENV] = str(factory.getbasetemp())
 
 
 def _temp_files_under_basetemp(config) -> None:

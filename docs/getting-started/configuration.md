@@ -254,7 +254,7 @@ skip values over 10 MiB, and SQLite tiers values over 100 MiB or their own
 
 ## Config files
 
-<!-- claim: cash/_location.py:default_user_config_path @5fbd345e, cash/_location.py:default_project_config_path @52360884 -->
+<!-- claim: cash/_location.py:default_user_config_path @5fbd345e, cash/_location.py:default_project_config_path @00421059 -->
 The project file keeps settings under `[tool.cash]` in `pyproject.toml`. The
 user file (paths above) keeps them under `[cash]`:
 
