@@ -223,7 +223,10 @@ def _chain(n: int) -> str:
     [
         ("def setup():\n    rebind([0])\n", "if True:\n    setup()", False),
         # Made by one statement: 300 def statements cost more than the test.
-        (f"exec({_chain(300)!r})\n", "h299()", True),
+        # Still long: each statement keys every helper's walk down the chain
+        # (~1,000 walks, 150,000 functions visited), 15 s on a fast Linux
+        # box and past the 30 s default on a Windows PC running three workers.
+        pytest.param(f"exec({_chain(300)!r})\n", "h299()", True, marks=pytest.mark.timeout(120)),
     ],
     ids=["a_helper_called_under_an_if", "a_chain_of_helpers_past_the_cap"],
 )
