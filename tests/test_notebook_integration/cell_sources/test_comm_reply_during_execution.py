@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 
 import pytest
 
@@ -197,19 +198,41 @@ def _run_probe(kc, *, send_while_busy: bool) -> dict:
     return json.loads(line[len("PROBE_RESULT ") :])
 
 
+def _version(dist: str) -> tuple[int, ...]:
+    """The leading numeric release of *dist*, ``()`` when it is not installed."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        raw = version(dist)
+    except PackageNotFoundError:
+        return ()
+    return tuple(int(part) for part in re.findall(r"\d+", raw.split("+")[0])[:3])
+
+
+# ipykernel 7 takes shell messages on a shell channel thread and hands them
+# to the main thread over an inproc socket; `do_one_iteration` no longer sees
+# them (7.0) and is gone (7.1). jupyter_ui_poll up to 1.1 still pumped through
+# it, swallowed the AttributeError, and pumped nothing: the comm waited for the
+# cell to end. 1.2 (2026-11) reads that socket and dispatches the message
+# itself, so the comm arrives mid-cell. Measured: ipykernel 7.4.0 with
+# jupyter_ui_poll 1.1.0 (Linux, Python 3.13 and 3.14) -- not received; with
+# 1.2 (Windows, Python 3.14) -- received. CI installs both unpinned, so it gets
+# the newest of each.
+_POLL_PUMPS_NOTHING = _version("ipykernel") >= (7,) and _version("jupyter_ui_poll") < (1, 2)
+
+
 @pytest.mark.xfail(
+    _POLL_PUMPS_NOTHING,
     strict=True,
     reason=(
-        "ANSWERED, NO -- and pinned so a future ipykernel that changes it says "
-        "so loudly. On ipykernel 7.2 a comm sent while a cell is executing is "
-        "queued and delivered only after the cell ends, even with "
-        "jupyter_ui_poll actively pumping, and IPythonKernel.do_one_iteration "
-        "no longer exists as a fallback. Delivery itself is fine -- "
+        "ANSWERED, NO for this pair -- ipykernel 7 with jupyter_ui_poll < 1.2: "
+        "a comm sent while a cell is executing is queued and delivered only "
+        "after the cell ends, because jupyter_ui_poll pumps through "
+        "IPythonKernel.do_one_iteration, which ipykernel 7 no longer has. "
+        "Delivery itself is fine -- "
         "test_the_comm_is_delivered_once_the_cell_finishes proves the same "
         "message lands once the cell is done -- so this is deferral, not a "
-        "malformed probe. Design consequence: a frontend extension cannot "
-        "ANSWER cash mid-statement; it must PUSH cell contents on change while "
-        "the kernel is idle, and cash reads a locally-held copy."
+        "malformed probe. jupyter_ui_poll 1.2 delivers it mid-cell."
     ),
 )
 def test_a_comm_sent_while_the_kernel_is_busy_is_received_before_the_cell_ends(kernel):
