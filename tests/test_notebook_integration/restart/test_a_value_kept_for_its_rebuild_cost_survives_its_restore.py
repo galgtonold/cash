@@ -62,6 +62,15 @@ _SMALL_ON_DISK = (
     "for e in d.list_entries() for m in [d.peek_metadata(e['key']) or dict()] "
     "if m.get('code', '').startswith('small = ')]"
 )
+# What each tier holds of the reader and of ``small``, for a failed control:
+# where each was kept, why not further, and the times its decision used.
+_TIERS = (
+    "[(t.source_label, m.get('code', '')[:8], m.get('storage'), m.get('persist_skipped'), "
+    "m.get('metadata_only'), m.get('execution_time'), m.get('rebuild_time'), m.get('size')) "
+    "for t in __import__('cash._active', fromlist=['x']).default_cash().backend.backends "
+    "for e in t.list_entries() for m in [t.peek_metadata(e['key']) or dict()] "
+    "if m.get('code', '').startswith(('raw = ', 'small = '))]"
+)
 _DROP_SMALL = (
     "[__import__('cash._active', fromlist=['x']).default_cash().backend.delete(e['key']) "
     f"for d in [{_DISK}] for e in d.list_entries() "
@@ -83,7 +92,8 @@ def _first_run_then_restore(nb_runner) -> None:
     stored = nb_runner.get_raw_output(3)
     assert "-> RAM\n" in stored + "\n" and "raw = " in stored, f"control: the reader is kept in memory only\n{stored}"
     nb_runner.settle_writes()
-    assert nb_runner.peek(_SMALL_ON_DISK) == "[(True, True)]", "control: kept on disk for its rebuild"
+    on_disk = nb_runner.peek(_SMALL_ON_DISK)
+    assert on_disk == "[(True, True)]", f"control: kept on disk for its rebuild\n{nb_runner.peek(_TIERS)}"
 
     nb_runner.restart()
     nb_runner.run_cell(1)
