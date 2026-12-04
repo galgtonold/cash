@@ -10,7 +10,6 @@ dead one, is read on its own.
 from __future__ import annotations
 
 import dis
-import gc
 import weakref
 
 import pytest
@@ -70,13 +69,14 @@ def test_another_code_object_is_read_on_its_own(monkeypatch):
 def test_a_code_object_that_took_a_dead_ones_id_is_read_again():
     # Dropped and made again until one takes a dead one's id (CPython
     # reuses freed memory quickly), or fifty times: either way, each is
-    # answered by its own reading.
+    # answered by its own reading. A code object holds no cycle, so
+    # ``del`` frees it at once: no collection, which takes seconds each
+    # in a worker with a large heap.
     for _ in range(50):
         old = compile("x = OLD", "<t>", "exec")
         assert bytecode.argvals(old, bytecode.NAME_LOADS) == ["OLD"]
         kept = id(old)
         del old
-        gc.collect()
         new = compile("x = NEW", "<t>", "exec")
         assert bytecode.argvals(new, bytecode.NAME_LOADS) == ["NEW"]
         assert bytecode.instructions(new) == _dis(new)
