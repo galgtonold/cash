@@ -224,6 +224,7 @@ print(type(f(np.arange(6.0).reshape(3, 2))).__name__, f.cache_info()["hits"])
 """
 
 
+@pytest.mark.timeout(300)  # five fresh processes, each importing scikit-learn
 def test_the_config_is_checked_in_new_processes(tmp_path):
     script = tmp_path / "run.py"
     script.write_text(textwrap.dedent(SCRIPT.format(cache=str(tmp_path / "cache"))), encoding="utf-8")
