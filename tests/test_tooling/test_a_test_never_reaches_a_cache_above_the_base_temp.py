@@ -14,6 +14,7 @@ import os
 import textwrap
 
 from cash._location import WALK_CEILING_ENV
+from cash.backends.cache_dir import CACHE_FORMAT_VERSION
 from tests._scripts import run_python
 
 _SCRIPT = """
@@ -27,17 +28,18 @@ work(21)
 print(cash.get_config().cache_dir)
 """
 
-_OLD_ENTRIES = [f"f11_{i:064d}.entry" for i in range(4)]
+_ENTRIES = [f"f{CACHE_FORMAT_VERSION}_{i:064d}.entry" for i in range(4)]
 
 
 def _outside_and_script(tmp_path):
-    """A folder holding an old-format cache and a project file, and a script
-    in a project-less folder below it, with the ceiling between the two."""
+    """A folder holding a cache in this cash's format, and a script in a
+    project-less folder below it, with the ceiling between the two. (An
+    older-format cache above a script is passed over in any case.)"""
     outside = tmp_path / "outside"
     cache = outside / ".cash"
     cache.mkdir(parents=True)
-    (cache / "CACHE_VERSION").write_text("11", encoding="utf-8")
-    for name in _OLD_ENTRIES:
+    (cache / "CACHE_VERSION").write_text(str(CACHE_FORMAT_VERSION), encoding="utf-8")
+    for name in _ENTRIES:
         (cache / name).write_text("old", encoding="utf-8")
     ceiling = outside / "basetemp"
     tools = ceiling / "test0" / "tools"
@@ -55,8 +57,7 @@ def test_a_script_below_the_ceiling_caches_beside_itself_and_leaves_the_cache_ab
     outside, ceiling, script = _outside_and_script(tmp_path)
     out = run_python(script, cwd=script.parent, cache_dir=None, env={WALK_CEILING_ENV: str(ceiling)})
     assert out.stdout.strip() == str(script.parent / ".cash")
-    assert sorted(p.name for p in (outside / ".cash").iterdir()) == sorted(["CACHE_VERSION", *_OLD_ENTRIES])
-    assert (outside / ".cash" / "CACHE_VERSION").read_text(encoding="utf-8") == "11"
+    assert sorted(p.name for p in (outside / ".cash").iterdir()) == sorted(["CACHE_VERSION", *_ENTRIES])
 
 
 def test_a_project_file_above_the_ceiling_is_not_the_scripts_project(tmp_path):
@@ -67,9 +68,9 @@ def test_a_project_file_above_the_ceiling_is_not_the_scripts_project(tmp_path):
 
 
 def test_control_without_the_ceiling_the_cache_above_is_found(tmp_path):
-    """The walk the ceiling stops: without it, the script adopts the old cache
-    above it and clears its entries."""
+    """The walk the ceiling stops: without it, the script adopts the cache
+    above it and stores its result there."""
     outside, _ceiling, script = _outside_and_script(tmp_path)
     out = run_python(script, cwd=script.parent, cache_dir=None, env={WALK_CEILING_ENV: str(tmp_path)})
     assert out.stdout.strip() == str(outside / ".cash")
-    assert not any((outside / ".cash" / name).exists() for name in _OLD_ENTRIES)
+    assert len(list((outside / ".cash").iterdir())) > len(_ENTRIES) + 1

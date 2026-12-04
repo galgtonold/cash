@@ -36,6 +36,7 @@ __all__ = [
     "per_user_cache_root",
     "project_anchor",
     "project_code_dirs",
+    "warn_old_ancestor_caches",
 ]
 
 #: Files that mean "the project starts here".
@@ -343,7 +344,34 @@ def _home() -> Path | None:
         return None
 
 
-def _holds_existing_cache(directory: Path, home: Path | None) -> bool:
+def _stamped_format(cache: Path) -> int | None:
+    """The format the ``CACHE_VERSION`` stamp of *cache* names, None when it
+    names none (missing, unreadable, not a number)."""
+    from .backends.cache_dir import VERSION_FILENAME
+
+    try:
+        return int((cache / VERSION_FILENAME).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _is_older_format(cache: Path) -> bool:
+    """Was *cache* (a folder with a ``CACHE_VERSION`` stamp) written in a format
+    older than this cash's -- one it would clear on opening? A stamp that
+    names no format counts as older, as `FormatStamp.check` mostly takes it."""
+    from .backends.cache_dir import CACHE_FORMAT_VERSION
+
+    stored = _stamped_format(cache)
+    return stored is None or stored < CACHE_FORMAT_VERSION
+
+
+#: Old-format caches the walk up from the script passed over
+#: (`_holds_existing_cache`), by path: told once per process (`warn_old_ancestor_caches`).
+_OLD_ANCESTOR_CACHES: dict[str, int | None] = {}
+_OLD_ANCESTOR_CACHES_TOLD: set[str] = set()
+
+
+def _holds_existing_cache(directory: Path, home: Path | None, *, start: Path | None = None) -> bool:
     """Does *directory* hold a cache cash made (``.cash/CACHE_VERSION``)?
 
     A notebook folder, or a project whose only ``pyproject.toml`` configures a
@@ -351,6 +379,12 @@ def _holds_existing_cache(directory: Path, home: Path | None) -> bool:
     second, cold cache beside itself. Never the filesystem root, the home
     directory or a directory above it: a stray ``~/.cash`` must not claim
     every script under the home directory.
+
+    Nor a cache in an older format above *start*: nothing in it can be read,
+    and opening it would clear it -- a cache some other project or an older
+    cash install may still use, which nobody pointed this script at. It is
+    left alone and named (`warn_old_ancestor_caches`); the script caches where
+    it would without it. A cache in *start* itself is the script's own.
     """
     from .backends.cache_dir import VERSION_FILENAME
 
@@ -358,7 +392,41 @@ def _holds_existing_cache(directory: Path, home: Path | None) -> bool:
         return False
     if home is not None and home.is_relative_to(directory):
         return False
-    return (directory / ".cash" / VERSION_FILENAME).is_file()
+    cache = directory / ".cash"
+    if not (cache / VERSION_FILENAME).is_file():
+        return False
+    if start is not None and directory != start and _is_older_format(cache):
+        _OLD_ANCESTOR_CACHES.setdefault(str(cache), _stamped_format(cache))
+        return False
+    return True
+
+
+def warn_old_ancestor_caches(cache_dir: str) -> None:
+    """Name, once per process, each old-format cache the walk up from the
+    script left alone (CACHE-FORMAT-OLDER-LEFT); *cache_dir* is where this
+    run caches instead."""
+    from .backends.cache_dir import CACHE_FORMAT_VERSION
+
+    for path, stored in list(_OLD_ANCESTOR_CACHES.items()):
+        if path in _OLD_ANCESTOR_CACHES_TOLD:
+            continue
+        _OLD_ANCESTOR_CACHES_TOLD.add(path)
+        written = "in an unstamped format" if stored is None else f"in format v{stored}"
+        from .diagnostics import warn_diagnostic
+        from .exceptions import CashWarning
+
+        try:
+            warn_diagnostic(
+                CashWarning,
+                "CACHE-FORMAT-OLDER-LEFT",
+                f"left the cache at {path}, which an older cash wrote ({written}; this cash uses "
+                f"v{CACHE_FORMAT_VERSION}), alone and cached in {cache_dir} instead. A cache found "
+                "above the script is not cleared.",
+                "to use that folder anyway, its old entries cleared, set CASH_CACHE_DIR or "
+                "[tool.cash] cache_dir to it; delete it if nothing uses it any more.",
+            )
+        except Exception:  # a notice must not become the failure
+            logger.debug("Could not name the old cache %s", path, exc_info=True)
 
 
 def _project_root_above(start: Path, *, existing_cache: bool = False) -> Path | None:
@@ -374,7 +442,7 @@ def _project_root_above(start: Path, *, existing_cache: bool = False) -> Path | 
         try:
             if any(_marks_project(d, marker) for marker in PROJECT_MARKERS):
                 return d
-            if existing_cache and _holds_existing_cache(d, home):
+            if existing_cache and _holds_existing_cache(d, home, start=start):
                 return d
         except OSError:
             continue
@@ -490,7 +558,9 @@ def _own_project_anchor() -> Path:
     ``python /srv/etl/run.py`` uses the same cache from anywhere on the machine.
     A directory holding a cache cash made (``.cash/CACHE_VERSION``) counts as
     a project root on that walk, below the home directory, so a script in
-    ``proj/scratch`` uses ``proj/.cash`` when ``proj`` has no other marker.
+    ``proj/scratch`` uses ``proj/.cash`` when ``proj`` has no other marker --
+    unless that cache is in an older format, which is left alone and named
+    instead (`_holds_existing_cache`).
     Without a script (a notebook, a REPL) or without a project marker above it,
     the answer is the cwd or the script's own directory respectively -- both
     stable for the case they describe.
@@ -666,7 +736,8 @@ _ANNOUNCED: set[str] = set()
 
 def _existing_cache_near(cache_dir: str) -> str | None:
     """A cache cash made (``.cash/CACHE_VERSION``) in the cwd or a folder above
-    it, or above *cache_dir*: the one this run probably meant to use.
+    it, or above *cache_dir*: the one this run probably meant to use. Not
+    one in an older format, which nothing here can read.
 
     A few ``stat`` calls: ancestors only, up to the home directory, and never
     the filesystem root.
@@ -685,7 +756,7 @@ def _existing_cache_near(cache_dir: str) -> str | None:
             if d.parent == d or (home is not None and d != home and home.is_relative_to(d)):
                 break
             candidate = d / ".cash"
-            if candidate != own and (candidate / VERSION_FILENAME).is_file():
+            if candidate != own and (candidate / VERSION_FILENAME).is_file() and not _is_older_format(candidate):
                 return str(candidate)
     return None
 

@@ -28,6 +28,7 @@ from .._location import (
     default_user_config_path,
     installed_entry_point_cache_dir,
     project_anchor,
+    warn_old_ancestor_caches,
 )
 from ..tracking.tracker_context import untracked
 from .notices import config_notice, did_you_mean
@@ -283,6 +284,10 @@ def _merge_layers(layers: list[_Layer], anchor: Path | None) -> tuple[dict[str, 
             sources.append("entry-point")
             origins["cache_dir"] = "installed tool, run outside any project"
     merged["cache_dir"] = _anchor_cache_dir(merged.get("cache_dir"), cache_dir_origin)
+    if not cache_dir_was_configured and anchor is None and isinstance(merged["cache_dir"], str):
+        # The default folder is in use: say which old cache above the script
+        # the walk to it passed over, and left alone.
+        warn_old_ancestor_caches(merged["cache_dir"])
     return merged, sources, origins
 
 

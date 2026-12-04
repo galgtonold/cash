@@ -8,7 +8,7 @@ search:
 !!! info "Applies to: both paths"
     Every warning code cash emits, for `@cash.cache` users and notebook users. Each code says which path it comes from.
 
-<!-- claim: cash/diagnostics.py:DIAGNOSTIC_CODES @aaeed91a -->
+<!-- claim: cash/diagnostics.py:DIAGNOSTIC_CODES @11f21d81 -->
 Every cash warning starts with a code in square brackets, such as
 `[CACHE-THRASH]`, and ends with a link to that code's section below.
 
@@ -158,6 +158,7 @@ Caching happened, or refused to, and it is worth saying. Every code here starts 
 | [CACHE-DIR-UNWRITABLE](#cache-dir-unwritable) | both | the cache directory cannot be written |
 | [CACHE-EVICTED-RECOMPUTE](#cache-evicted-recompute) | both | the size cap had evicted a costly result, so it was computed again |
 | [CACHE-FORMAT-NEWER](#cache-format-newer) | both | the cache was written by a newer cash, so it is left alone |
+| [CACHE-FORMAT-OLDER-LEFT](#cache-format-older-left) | decorator | an older cash's cache above the script was neither used nor cleared |
 | [CACHE-FRESHNESS-COST](#cache-freshness-cost) | decorator | checking tracked files costs much of what a hit saves |
 | [CACHE-HIT-COPIES-HELD](#cache-hit-copies-held) | decorator | hits keep copying the result because other code holds earlier ones; `frozen=True` would hand back one object |
 | [CACHE-IDENTITY-COUPLED](#cache-identity-coupled) | decorator | a live matplotlib figure is never stored |
@@ -247,12 +248,13 @@ result. For freeing space only, the entries go at the next clear.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashWarning</span>
 
-<!-- claim: cash/_location.py:announce_new_cache_dir @5260de8d, cash/_location.py:_existing_cache_near @d69ebd07, cash/backends/factory.py:build_backend_from_config @ef844e4c -->
+<!-- claim: cash/_location.py:announce_new_cache_dir @5260de8d, cash/_location.py:_existing_cache_near @5a8af10d, cash/backends/factory.py:build_backend_from_config @ef844e4c -->
 **What happened.** cash created its cache folder for the first time, in the
 default place: the project root above the running script, or beside the
 script when no project is found above it. The message names the folder. When
-a cache cash made already exists in the current directory or a folder above
-it, or above the new folder, the message names that one too. It is shown
+a cache cash made, in this version's format, already exists in the current
+directory or a folder above it, or above the new folder, the message names
+that one too. It is shown
 once per folder and process, not in IPython, and not when you
 chose the folder with `CASH_CACHE_DIR`, `[tool.cash] cache_dir` or
 `Cash(cache_dir=...)`.
@@ -325,6 +327,34 @@ version, delete the cache named in the message.
 
 **When it is safe to ignore.** For a one-off run in the older environment,
 when computing everything once is acceptable.
+
+### CACHE-FORMAT-OLDER-LEFT {#cache-format-older-left}
+
+<span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashWarning</span>
+
+<!-- claim: cash/_location.py:_holds_existing_cache @981d8f9b, cash/_location.py:warn_old_ancestor_caches @0b1262c4 -->
+**What happened.** A script with no project marker above it looks for a
+cache cash made in a folder above it, and uses the first one it finds. The
+one it found was written by an older cash, in a format this version cannot
+read. cash did not use it and did not clear it: the script caches where it
+would if that folder held no cache, beside itself or in a project further up.
+The message names the old cache, its format and this run's cache folder. It
+is shown once per old cache and process.
+
+**Why it matters.** A cache in an older format is cleared when cash opens it.
+One found only by looking above the script may belong to another project, or
+to an older cash install still in use, so clearing it would throw away results
+nobody asked to lose. A cache you name with `CASH_CACHE_DIR`,
+`[tool.cash] cache_dir` or `Cash(cache_dir=...)`, or one in the project root a
+project marker shows, is still cleared on a format change and used.
+
+**What to do.** To use that folder anyway, its old entries cleared, set
+`CASH_CACHE_DIR` or `cache_dir` under `[tool.cash]` to it. If nothing uses it
+any more, delete it. See
+[Where the cache folder is](how-it-works/storage.md#where-the-cache-folder-is).
+
+**When it is safe to ignore.** When the old cache belongs to something else
+and this script's own cache is where you want it.
 
 ### CACHE-EVICTED-RECOMPUTE {#cache-evicted-recompute}
 

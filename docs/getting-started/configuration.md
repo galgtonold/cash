@@ -35,7 +35,7 @@ max_cache_size = "5GB"
 `cash info` prints every setting in effect and the layer it came from
 ([CLI](../cli.md#cash-info)).
 
-<!-- claim: cash/_location.py:_own_project_anchor @38fe0ec3, cash/config/resolve.py:_anchor_cache_dir @edf1f957 -->
+<!-- claim: cash/_location.py:_own_project_anchor @c4d3f240, cash/config/resolve.py:_anchor_cache_dir @edf1f957 -->
 ### What paths are relative to
 
 A relative `cache_dir` is resolved against whoever wrote it:
@@ -277,7 +277,7 @@ from cash import Cash
 app = Cash(config_path="./my_special_config.toml")
 ```
 
-<!-- claim: cash/config/resolve.py:_layers @e199f8bf, cash/config/resolve.py:_merge_layers @b261ee82 -->
+<!-- claim: cash/config/resolve.py:_layers @e199f8bf, cash/config/resolve.py:_merge_layers @55ba90f5 -->
 The named file ranks above the project and user files and below environment
 variables and code. That lets an installed package ship its own settings: put
 a TOML file inside the package and pass

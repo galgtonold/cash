@@ -289,6 +289,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # so nothing reaches disk this run
         "CACHE-FORMAT-NEWER",  # the cache was written by a newer cash; it is
         # left alone and nothing reaches disk this run
+        "CACHE-FORMAT-OLDER-LEFT",  # an old-format cache above the script was
+        # neither used nor cleared; the script caches where it would without it
         "CACHE-PANDAS-UNTESTED",  # a pandas newer than the newest tested, or
         # one that fails the start-up check: frames are hashed every time
         "CACHE-PER-ITEM-RERUN",  # a costly step ran again over a whole

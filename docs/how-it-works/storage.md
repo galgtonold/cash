@@ -8,7 +8,7 @@ and a cache folder on disk, which survives a restart.
 
 ## Where the cache folder is
 
-<!-- claim: cash/_location.py:_own_project_anchor @38fe0ec3, cash/_location.py:_own_installed_entry_point_cache_dir @7a17793c, cash/config/schema.py:CashConfig.cache_dir == ".cash" -->
+<!-- claim: cash/_location.py:_own_project_anchor @c4d3f240, cash/_location.py:_own_installed_entry_point_cache_dir @7a17793c, cash/config/schema.py:CashConfig.cache_dir == ".cash" -->
 Unless you set it, the folder is called `.cash`, and where it goes depends on
 what is running:
 
@@ -17,7 +17,10 @@ what is running:
     - **A script** (`python train.py`): in the project root above the script,
       which is the first folder up that holds a `pyproject.toml`, `setup.py`,
       `setup.cfg` or `.git`, or a `.cash` cache folder cash already made there
-      (not in your home folder or above it). Without one, next to the script.
+      (not in your home folder or above it). A `.cash` an older cash wrote is
+      passed over and left as it is
+      ([`CACHE-FORMAT-OLDER-LEFT`](../warnings.md#cache-format-older-left)).
+      Without one, next to the script.
       The same script uses the same cache whichever directory you run it
       from.
     - **Installed code run inside a project** (`pytest`, a console script,

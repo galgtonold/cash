@@ -126,7 +126,7 @@ cannot be pickled
 
 ### Cache folder
 
-<!-- claim: cash/_location.py:_own_project_anchor @38fe0ec3, cash/config/resolve.py:_anchor_cache_dir @edf1f957 -->
+<!-- claim: cash/_location.py:_own_project_anchor @c4d3f240, cash/config/resolve.py:_anchor_cache_dir @edf1f957 -->
 The cache folder (the cache directory) is `.cash` at your project root. So
 `python /srv/etl/run.py` uses the same cache whether you, cron or a CI step
 started it, from any directory. cash finds the folder from the running script:
@@ -135,7 +135,8 @@ started it, from any directory. cash finds the folder from the running script:
   `setup.py`, a `setup.cfg`, a `.git`, a `pyproject.toml` that declares a
   project (a `[project]`, `[build-system]`, `[tool.poetry]` or `[tool.cash]`
   table), or a `.cash` cache folder cash already made (below your home
-  folder).
+  folder). A `.cash` an older cash wrote is passed over and left as it is
+  ([`CACHE-FORMAT-OLDER-LEFT`](warnings.md#cache-format-older-left)).
 - **A script with no project above it** caches next to itself.
 - **An installed tool run from outside any project** caches per user, in the
   platform's cache folder.
