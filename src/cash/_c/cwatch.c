@@ -146,7 +146,12 @@ typedef struct {
 
 static WNode *wn = NULL; static uint32_t nwn = 0, capwn = 0, wfree = NONE32, wlive = 0;
 static KNode *kn = NULL; static uint32_t nkn = 0, capkn = 0, kfree = NONE32, klive = 0;
-static uint32_t *ht = NULL; static size_t ht_cap = 0, ht_used = 0, ht_tomb = 0;
+/* the node index: a slot holds a chain's first node and 32 bits of its
+   address's hash, so a probe or a rehash reads the node only when those
+   match. Without them each probe read a node at random: arming a million
+   records' two million dicts spent 0.6 s there, mostly waiting on memory. */
+typedef struct { uint32_t idx; uint32_t h; } HSlot;
+static HSlot *ht = NULL; static size_t ht_cap = 0, ht_used = 0, ht_tomb = 0;
 
 static Root *roots = NULL; static uint32_t nroots = 0, caproots = 0, rfree = NONE32, rlive = 0;
 static uint32_t *rht = NULL; static size_t rht_cap = 0, rht_used = 0, rht_tomb = 0;
@@ -188,16 +193,29 @@ static inline size_t hmix(uintptr_t p) {
     return (size_t)x;
 }
 
+/* Asks for memory a few steps before it is read: a walk or a clear of a
+   value of millions of objects reads the node index and the objects at
+   random, and waiting on each miss in turn was most of their time. */
+#define PREFETCH_AT 3
+#if defined(__GNUC__) || defined(__clang__)
+#define PREFETCH(p, w) __builtin_prefetch((p), (w))
+#else
+#define PREFETCH(p, w) ((void)0)
+#endif
+
 static inline WNode *NODE(uint32_t i) { return (i & KBIT) ? &kn[i & ~KBIT].n : &wn[i]; }
 
 /* ------------------------------------------------------------ node index */
+static inline uint32_t htag(uintptr_t addr) { return (uint32_t)(hmix(addr) >> 32); }
+
 static long ht_slot(uintptr_t addr) {
     if (!ht_cap) return -1;
-    size_t m = ht_cap - 1, i = hmix(addr) & m;
+    uint32_t h = htag(addr);
+    size_t m = ht_cap - 1, i = h & m;
     for (;;) {
-        uint32_t v = ht[i];
+        uint32_t v = ht[i].idx;
         if (v == NONE32) return -1;
-        if (v != TOMB32 && NODE(v)->addr == addr) return (long)i;
+        if (v != TOMB32 && ht[i].h == h && NODE(v)->addr == addr) return (long)i;
         i = (i + 1) & m;
     }
 }
@@ -206,16 +224,16 @@ static int ht_grow(void) {
     size_t oc = ht_cap, nc = oc ? oc : 1024;
     while ((ht_used + 1) * 2 > nc) nc *= 2;
     if (nc == oc && ht_tomb == 0) nc *= 2;
-    uint32_t *old = ht;
-    uint32_t *nh = malloc(nc * sizeof *nh);
+    HSlot *old = ht;
+    HSlot *nh = malloc(nc * sizeof *nh);
     if (!nh) { PyErr_NoMemory(); return -1; }
     memset(nh, 0xFF, nc * sizeof *nh);
     for (size_t j = 0; j < oc; j++) {
-        uint32_t v = old[j];
+        uint32_t v = old[j].idx;
         if (v == NONE32 || v == TOMB32) continue;
-        size_t m = nc - 1, i = hmix(NODE(v)->addr) & m;
-        while (nh[i] != NONE32) i = (i + 1) & m;
-        nh[i] = v;
+        size_t m = nc - 1, i = old[j].h & m;
+        while (nh[i].idx != NONE32) i = (i + 1) & m;
+        nh[i] = old[j];
     }
     free(old); ht = nh; ht_cap = nc; ht_tomb = 0;
     return 0;
@@ -224,12 +242,13 @@ static int ht_grow(void) {
 static int ht_add(uint32_t idx) {
     WNode *n = NODE(idx);
     long s = ht_slot(n->addr);
-    if (s >= 0) { n->next = ht[s]; ht[s] = idx; return 0; }
+    if (s >= 0) { n->next = ht[s].idx; ht[s].idx = idx; return 0; }
     if ((ht_used + ht_tomb + 1) * 2 > ht_cap) { if (ht_grow() < 0) return -1; }
-    size_t m = ht_cap - 1, i = hmix(n->addr) & m;
-    while (ht[i] != NONE32 && ht[i] != TOMB32) i = (i + 1) & m;
-    if (ht[i] == TOMB32) ht_tomb--;
-    ht[i] = idx; n->next = NONE32; ht_used++;
+    uint32_t h = htag(n->addr);
+    size_t m = ht_cap - 1, i = h & m;
+    while (ht[i].idx != NONE32 && ht[i].idx != TOMB32) i = (i + 1) & m;
+    if (ht[i].idx == TOMB32) ht_tomb--;
+    ht[i].idx = idx; ht[i].h = h; n->next = NONE32; ht_used++;
     return 0;
 }
 
@@ -238,11 +257,11 @@ static int ht_remove(uint32_t idx) {
     WNode *n = NODE(idx);
     long s = ht_slot(n->addr);
     if (s < 0) return 1;
-    uint32_t *link = &ht[s];
+    uint32_t *link = &ht[s].idx;
     while (*link != NONE32 && *link != idx) link = &NODE(*link)->next;
     if (*link == idx) *link = n->next;
-    if (ht[s] == NONE32) { ht[s] = TOMB32; ht_used--; ht_tomb++; return 1; }
-    for (uint32_t j = ht[s]; j != NONE32; j = NODE(j)->next)
+    if (ht[s].idx == NONE32) { ht[s].idx = TOMB32; ht_used--; ht_tomb++; return 1; }
+    for (uint32_t j = ht[s].idx; j != NONE32; j = NODE(j)->next)
         if (!(NODE(j)->root & DEADBIT)) return 0;
     return 1;
 }
@@ -372,13 +391,18 @@ static void root_trim(Root *R) {
 }
 
 static size_t index_bytes(void) {
-    return ht_cap * 4 + rht_cap * 4 + (size_t)capwn * sizeof(WNode) + (size_t)capkn * sizeof(KNode) +
+    return ht_cap * sizeof(HSlot) + rht_cap * 4 + (size_t)capwn * sizeof(WNode) + (size_t)capkn * sizeof(KNode) +
            (size_t)caproots * sizeof(Root);
 }
 
 /* free everything a root holds except its slot; unwatches what nobody else watches */
 static void root_clear(Root *R) {
     for (uint32_t j = 0; j < R->nnodes; j++) {
+        if (j + PREFETCH_AT < R->nnodes && ht_cap) {
+            uintptr_t ahead = NODE(R->nodes[j + PREFETCH_AT])->addr;
+            PREFETCH(&ht[htag(ahead) & (ht_cap - 1)], 1);
+            PREFETCH((void *)ahead, 0);
+        }
         uint32_t idx = R->nodes[j];
         WNode *n = NODE(idx);
         int dead = (n->root & DEADBIT) != 0;
@@ -1004,7 +1028,7 @@ static int on_dict(PyDict_WatchEvent ev, PyObject *d, PyObject *key, PyObject *n
     if (s < 0) return 0;
     /* a str key the dict does not hold yet (-1: not asked yet) */
     int added = key && PyUnicode_CheckExact(key) && (ev == PyDict_EVENT_ADDED || ev == PyDict_EVENT_MODIFIED) ? -1 : 0;
-    for (uint32_t i = ht[s]; i != NONE32; i = NODE(i)->next) {
+    for (uint32_t i = ht[s].idx; i != NONE32; i = NODE(i)->next) {
         WNode *n = NODE(i);
         if (n->root & DEADBIT) continue;
         uint32_t r = n->root;
@@ -1049,7 +1073,7 @@ static int on_type(PyTypeObject *t) {
     }
     long s = ht_slot((uintptr_t)t);
     if (s < 0) return 0;
-    for (uint32_t i = ht[s]; i != NONE32; i = NODE(i)->next) {
+    for (uint32_t i = ht[s].idx; i != NONE32; i = NODE(i)->next) {
         WNode *n = NODE(i);
         if (n->root & DEADBIT) continue;
         mark_dirty(n->root);
@@ -1074,7 +1098,7 @@ static int on_func(PyFunction_WatchEvent ev, PyFunctionObject *f, PyObject *nv) 
     long s = ht_slot((uintptr_t)f);
     if (s < 0) return 0;
     c_func_events++;
-    for (uint32_t i = ht[s]; i != NONE32; i = NODE(i)->next) {
+    for (uint32_t i = ht[s].idx; i != NONE32; i = NODE(i)->next) {
         WNode *n = NODE(i);
         if (n->root & DEADBIT) continue;
         mark_dirty(n->root);
@@ -1253,6 +1277,24 @@ static void stop(Walk *W, int status, PyObject *detail) {
 }
 
 static int push(PyObject *o) { return ovec_push(&stack_, o); }
+
+/* An item read out of a container the walk is visiting: pushed as `push`
+   does, marked (the low bit of its pointer, which an object's alignment
+   leaves clear) when that container holds the only reference to it. Such
+   an object can be reached by no other path, so the walk visits it once
+   without asking `visited`: a million records read from bytes are three
+   million containers each held once, and the set of their addresses
+   (64 MiB, read at random) was a third of the walk. Only the walk's own
+   references (`stack_`, `keep`) are added while it runs, and those come
+   after it is marked: anything they hold has a count above 1. */
+#define LONE_BIT ((uintptr_t)1)
+static int push_item(PyObject *o) {
+    if (Py_REFCNT(o) != 1) return ovec_push(&stack_, o);
+    if (ovec_push(&stack_, o) < 0) return -1;
+    stack_.v[stack_.n - 1] = (PyObject *)((uintptr_t)o | LONE_BIT);
+    return 0;
+}
+static inline PyObject *unmark(PyObject *o) { return (PyObject *)((uintptr_t)o & ~LONE_BIT); }
 
 /* a heap class with the plain metaclass that cash's Python side accepted */
 static int type_record(Walk *W, PyTypeObject *t);
@@ -1562,7 +1604,7 @@ static inline int atom_print(PyObject *x, PyTypeObject *t, uint64_t *fp, uint64_
    to the user's containers and objects, never to values. */
 static int record_item(Walk *W, PyObject *x) {
     PyTypeObject *xt = Py_TYPE(x);
-    if (!is_atom(x, xt)) return push(x);
+    if (!is_atom(x, xt)) return push_item(x);
     int seen = atom_seen(W, x, xt);
     if (seen) return seen < 0 ? -1 : 1;
     uint64_t fp, ext[2];
@@ -1698,7 +1740,7 @@ static int dict_with_views(Walk *W, PyObject *d, PyObject *views) {
     Py_ssize_t pos = 0; PyObject *k, *v;
     while (PyDict_Next(d, &pos, &k, &v)) {
         PyTypeObject *kt = Py_TYPE(k), *vt = Py_TYPE(v);
-        if (is_atom(k, kt)) { if ((rc = atom_seen(W, k, kt)) != 0) return rc; } else if (push(k) < 0) return -1;
+        if (is_atom(k, kt)) { if ((rc = atom_seen(W, k, kt)) != 0) return rc; } else if (push_item(k) < 0) return -1;
         int is_view = PyUnicode_CheckExact(k) ? PySet_Contains(views, k) : 0;
         if (is_view < 0) return -1;
         if (is_view) {
@@ -1708,7 +1750,7 @@ static int dict_with_views(Walk *W, PyObject *d, PyObject *views) {
             if (r) return r;
             continue;
         }
-        if (is_atom(v, vt)) { if ((rc = atom_seen(W, v, vt)) != 0) return rc; } else if (push(v) < 0) return -1;
+        if (is_atom(v, vt)) { if ((rc = atom_seen(W, v, vt)) != 0) return rc; } else if (push_item(v) < 0) return -1;
     }
     return 0;
 }
@@ -1725,8 +1767,8 @@ static int visit(Walk *W, PyObject *o) {
         Py_ssize_t pos = 0; PyObject *k, *v;
         while (PyDict_Next(o, &pos, &k, &v)) {
             PyTypeObject *kt = Py_TYPE(k), *vt = Py_TYPE(v);
-            if (is_atom(k, kt)) { if ((rc = atom_seen(W, k, kt)) != 0) return rc; } else if (push(k) < 0) return -1;
-            if (is_atom(v, vt)) { if ((rc = atom_seen(W, v, vt)) != 0) return rc; } else if (push(v) < 0) return -1;
+            if (is_atom(k, kt)) { if ((rc = atom_seen(W, k, kt)) != 0) return rc; } else if (push_item(k) < 0) return -1;
+            if (is_atom(v, vt)) { if ((rc = atom_seen(W, v, vt)) != 0) return rc; } else if (push_item(v) < 0) return -1;
         }
         return 0;
     }
@@ -2411,18 +2453,35 @@ static PyObject *arm_value(PyObject *o, PyObject *anchors, PyObject **kept) {
     stack_.n = 0;
     if (!rc) rc = push(o);
     while (!rc && stack_.n) {
-        PyObject *x = stack_.v[--stack_.n];   /* owned: moved to keep */
-        int added = aset_add(&visited, (uintptr_t)x);
+        if (stack_.n > PREFETCH_AT && ht_cap) {
+            uintptr_t ahead = (uintptr_t)unmark(stack_.v[stack_.n - 1 - PREFETCH_AT]);
+            PREFETCH(&ht[htag(ahead) & (ht_cap - 1)], 1);
+            PREFETCH((void *)ahead, 0);
+        }
+        PyObject *top = stack_.v[--stack_.n];   /* owned: moved to keep */
+        PyObject *x = unmark(top);
+        /* held once, by what pushed it (`push_item`): not met before, nor again */
+        int added = top != x ? 1 : aset_add(&visited, (uintptr_t)x);
         /* held as a plain dict too: pickled whole there, its views included */
         if (added == 0 && PyDict_CheckExact(x) && aset_has(&viewdicts, (uintptr_t)x)) W.plain_viewdict = 1;
         if (added <= 0) { Py_DECREF(x); if (added < 0) rc = -1; continue; }
+        if (top != x) {
+            /* no address of it in `visited` for a new object to take: held
+               for its visit alone, and let go at once unless the walk's is
+               the last reference (code run by the visit dropped it) */
+            rc = visit(&W, x);
+            R = &roots[r];
+            if (Py_REFCNT(x) == 1 && ovec_push(&keep, x) < 0) rc = -1;
+            Py_DECREF(x);
+            continue;
+        }
         if (ovec_push(&keep, x) < 0) { Py_DECREF(x); rc = -1; break; }
         Py_DECREF(x);
         rc = visit(&W, x);
         R = &roots[r];
     }
     /* drop what the walk held */
-    while (stack_.n) { Py_DECREF(stack_.v[--stack_.n]); }
+    while (stack_.n) { Py_DECREF(unmark(stack_.v[--stack_.n])); }
     size_t nkeep = keep.n; keep.n = 0;
     PyObject **kv = keep.v;
     keep.v = NULL; keep.cap = 0;
