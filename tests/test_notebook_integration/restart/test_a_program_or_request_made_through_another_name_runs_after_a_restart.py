@@ -74,14 +74,23 @@ SETUP = (
     "def send(path):\n"
     "    with requests.Session() as session:\n"
     "        return session.request('POST', U + path).status_code\n"
+    "import os, shlex, sys\n"
+    # The program the statements start is the kernel's own Python, which every
+    # OS has (``sh`` is not on PATH on every Windows machine): it takes a
+    # moment and appends one line to *name*.
+    "def program(name, said=''):\n"
+    "    code = \"import time; time.sleep({slow}); open(%r, 'a').write('x' + chr(10))\" % name\n"
+    "    return [sys.executable, '-c', code + ('; print(%r)' % said if said else '')]\n"
+    # One command line for ``os.system``, which hands it to cmd.exe on Windows
+    # and to sh elsewhere. cmd.exe drops the first and the last quote of a
+    # line with more than two, hence the pair around the whole line there.
+    "def line(name):\n"
+    "    if os.name == 'nt':\n"
+    "        return '\"' + subprocess.list2cmdline(program(name)) + '\"'\n"
+    "    return shlex.join(program(name))\n"
     "def deploy(name):\n"
-    "    return sp.call(['sh', '-c', 'sleep {slow}; echo x >> ' + name])\n"
+    "    return sp.call(program(name))\n"
 )
-
-
-def _command(name: str) -> str:
-    """A shell command that takes a moment and appends one line to *name*."""
-    return f"sleep {SLOW}; echo x >> {name}"
 
 
 def _run_all_twice_across_a_restart(nb_runner, cells):
@@ -99,15 +108,12 @@ def _lines(nb_runner, name: str) -> int:
 
 #: label -> (the statement, the file or the server path that counts its runs)
 SPELLED = {
-    "subprocess.run": (f"subprocess.run(['sh', '-c', '{_command('c0.txt')}'])", "c0.txt"),
-    "from subprocess import run": (f"run(['sh', '-c', '{_command('c1.txt')}'])", "c1.txt"),
-    "import subprocess as sp": (f"sp.check_call(['sh', '-c', '{_command('c2.txt')}'])", "c2.txt"),
-    "its output kept": (f"out = sp.check_output(['sh', '-c', '{_command('c3.txt')}; echo done'])", "c3.txt"),
-    # ``os.system`` runs its text in the platform's shell, which is cmd.exe on
-    # Windows: there ``sleep 0.4; echo x >> c4.txt`` ran as one command, a
-    # failed ``sleep``, with an empty file for its output. ``sh -c`` as the
-    # other spellings run it, quoted so cmd.exe leaves the ``>>`` to sh.
-    "from os import system": (f"system('sh -c \"{_command('c4.txt')}\"')", "c4.txt"),
+    "subprocess.run": ("subprocess.run(program('c0.txt'))", "c0.txt"),
+    "from subprocess import run": ("run(program('c1.txt'))", "c1.txt"),
+    "import subprocess as sp": ("sp.check_call(program('c2.txt'))", "c2.txt"),
+    "its output kept": ("out = sp.check_output(program('c3.txt', 'done'))", "c3.txt"),
+    # ``os.system`` runs its text in the platform's shell: cmd.exe on Windows.
+    "from os import system": ("system(line('c4.txt'))", "c4.txt"),
     "requests.post": ("r0 = requests.post(U + '/control').status_code", "/control"),
     "from requests import post": ("r1 = post(U + '/from_import', data=b'x').status_code", "/from_import"),
     "urlopen of a POST request": (
@@ -118,7 +124,7 @@ SPELLED = {
 }
 
 SEEN = {
-    "the call looked up by a string": (f"getattr(sp, 'check_call')(['sh', '-c', '{_command('s0.txt')}'])", "s0.txt"),
+    "the call looked up by a string": ("getattr(sp, 'check_call')(program('s0.txt'))", "s0.txt"),
     "a function of the user's": ("code = deploy('s1.txt')", "s1.txt"),
     "a session's request": ("r4 = requests.Session().request('POST', U + '/session').status_code", "/session"),
     "a session's delete": ("r5 = requests.Session().delete(U + '/delete').status_code", "/delete"),
@@ -170,7 +176,7 @@ def test_a_fetch_and_a_program_a_library_starts_are_still_served(nb_runner, serv
         "page2 = urlopen(U + '/urlopen_get').status",
         # ``platform.processor()`` runs ``uname -p`` the first time a process asks.
         "cpu = [time.sleep(0.4), platform.processor()][1]",
-        f"getattr(sp, 'check_call')(['sh', '-c', '{_command('waived.txt')}'])  # @cash:assume-safe",
+        "getattr(sp, 'check_call')(program('waived.txt'))  # @cash:assume-safe",
         "print('done', page, page2)",
     ]
     _run_all_twice_across_a_restart(nb_runner, cells)
