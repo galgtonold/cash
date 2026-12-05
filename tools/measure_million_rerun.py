@@ -111,7 +111,10 @@ def main(argv: list[str] | None = None) -> int:
             held["records"] = copy
             globals()["records"] = copy
             del copy
-            _, free_old = _timed(lambda: old.clear() if old is not None else None)
+            started = time.perf_counter()
+            if old is not None:
+                old.clear()
+            free_old = time.perf_counter() - started
             del old
             status, arm = _timed(lambda: value_watch.arm_value(globals()["records"]))
             if _native.cwatch is not None:
