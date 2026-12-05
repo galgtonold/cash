@@ -99,10 +99,6 @@ the end.
   without importing `importlib.metadata`; a notebook beside millions of small
   records no longer spends seconds per cell checking who shares them; and
   geopandas columns of points are stored as coordinates.
-- **The first hit of a large result held in memory costs less.** Handing
-  out a million parsed records for the first time, which readies the copy
-  for later hits, took longer than building them; it now takes about half
-  the build's time.
 - **Calls whose reads cash cannot check are not stored.** A file a library
   opens in compiled code with the native file hook off (always on macOS),
   a read cash failed to record, a file it cannot stat or a remote object it
