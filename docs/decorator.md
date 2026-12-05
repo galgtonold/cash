@@ -15,11 +15,11 @@ cash did, what makes an entry go stale, the parameters, and the limits.
 
 Good candidates are file loads, ETL steps, model fits, simulations and paid
 API calls. A function that takes microseconds gains little: the first hit
-of a key costs about <!-- docnum:cc_cash_small_first_hit -->609 µs<!-- /docnum --> and a miss about
-<!-- docnum:cc_cash_small_miss -->4.2 ms<!-- /docnum -->
+of a key costs about <!-- docnum:cc_cash_small_first_hit -->196 µs<!-- /docnum --> and a miss about
+<!-- docnum:cc_cash_small_miss -->1.8 ms<!-- /docnum -->
 ([Per call of a decorated function](benchmarks.md#per-call-of-a-decorated-function)).
 With the C extension, a hit met again is served in about
-<!-- docnum:cc_cash_small_hit -->0.96 µs<!-- /docnum --> while nothing it reads has
+<!-- docnum:cc_cash_small_hit -->0.33 µs<!-- /docnum --> while nothing it reads has
 changed; see [a hit met again](how-it-works/decorator-path.md#a-hit-met-again).
 
 ## The minimum

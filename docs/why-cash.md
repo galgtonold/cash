@@ -37,8 +37,8 @@ Skip it for:
 
 - Work that takes a few milliseconds. Storing and reloading costs more than
   recomputing: a call through `@cash.cache` costs about
-  <!-- docnum:cc_cash_small_miss -->4.2 ms<!-- /docnum --> on a miss and about
-  <!-- docnum:cc_cash_small_first_hit -->609 µs<!-- /docnum --> on the first hit of a key
+  <!-- docnum:cc_cash_small_miss -->1.8 ms<!-- /docnum --> on a miss and about
+  <!-- docnum:cc_cash_small_first_hit -->196 µs<!-- /docnum --> on the first hit of a key
   ([Per call of a decorated function](benchmarks.md#per-call-of-a-decorated-function)).
 - Results that must differ on every run, such as timestamps or fresh random
   draws.

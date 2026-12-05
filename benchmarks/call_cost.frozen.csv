@@ -1,16 +1,16 @@
 tool,argument,outcome,seconds_per_call,calls,cpu,cores,python,platform,cash_version,joblib_version,numpy_version,measured_on
-cash,small,hit,0.000000958,20000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-cash,small,first_hit,0.000609351,2000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-cash,small,miss,0.004198464,2000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-cash,array,hit,0.005262367,60,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-cash,array,first_hit,0.004667925,40,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-cash,array,miss,0.013806900,40,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-lru_cache,small,hit,0.000000075,20000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-lru_cache,small,first_hit,0.000000050,2000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-lru_cache,small,miss,0.000000122,2000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-joblib,small,hit,0.001229407,20000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-joblib,small,first_hit,0.002357134,2000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-joblib,small,miss,0.009178086,2000,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-joblib,array,hit,0.023862250,60,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-joblib,array,first_hit,0.023934975,40,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
-joblib,array,miss,0.034841500,40,"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",32,3.14.3,Windows-11,0.16.0,1.6.0,2.5.5,2026-12-05
+cash,small,hit,0.000000333,20000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+cash,small,first_hit,0.000195691,2000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+cash,small,miss,0.001808571,2000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+cash,array,hit,0.001808851,60,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+cash,array,first_hit,0.002263348,40,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+cash,array,miss,0.005896749,40,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+lru_cache,small,hit,0.000000023,20000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+lru_cache,small,first_hit,0.000000027,2000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+lru_cache,small,miss,0.000000063,2000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+joblib,small,hit,0.000077846,20000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+joblib,small,first_hit,0.000081260,2000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+joblib,small,miss,0.000324572,2000,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+joblib,array,hit,0.011773248,60,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+joblib,array,first_hit,0.011572497,40,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05
+joblib,array,miss,0.012926392,40,Intel(R) Xeon(R) Processor @ 2.30GHz,4,3.14.6,Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39,0.16.0,1.6.0,2.5.5,2026-12-05

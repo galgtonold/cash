@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 import traceback
+import urllib.error
 import urllib.request
 
 # The kernel emits UTF-8 (cash badges contain checkmark/lightning emoji). This
@@ -188,7 +189,71 @@ def _start_session():
     kc = BlockingKernelClient()
     kc.load_connection_file(cf)
     kc.start_channels()
-    kc.wait_for_ready(timeout=120)
+    _wait_for_kernel(kc)
+
+
+# How long the heartbeat may stay silent before a kernel that has not yet
+# answered kernel_info counts as dead. jupyter_client's own
+# ``wait_for_ready`` (8.10) gives up on the FIRST missed heartbeat, and a
+# freshly spawned kernel on a loaded machine misses some while it imports:
+# on a busy Windows desktop every scenario died that way, while waiting a
+# few seconds longer let each kernel answer. A dead kernel is still caught:
+# by the server reporting it dead or gone (checked on every poll), or by a
+# heartbeat silent for this whole grace period.
+HEARTBEAT_GRACE = float(os.environ.get("CASH_DRIVER_HEARTBEAT_GRACE", "30"))
+
+
+def _server_says_dead():
+    try:
+        return api(f"kernels/{KERNEL_ID}").get("execution_state") == "dead"
+    except urllib.error.HTTPError as exc:
+        return exc.code == 404
+    except Exception:
+        return False  # the server being slow to answer says nothing about the kernel
+
+
+def _wait_for_kernel(client, timeout=120.0):
+    """Wait until the kernel answers kernel_info and IOPub delivers.
+
+    Replaces ``client.wait_for_ready``: same reply-plus-IOPub check, but a
+    heartbeat that flaps during startup is tolerated for HEARTBEAT_GRACE
+    seconds instead of being read as death on the first miss.
+    """
+    deadline = time.monotonic() + timeout
+    last_beat = time.monotonic()
+    while True:
+        client.kernel_info()
+        try:
+            msg = client.get_shell_msg(timeout=1)
+        except queue.Empty:
+            pass
+        else:
+            if msg["msg_type"] == "kernel_info_reply":
+                try:
+                    client.get_iopub_msg(timeout=0.2)
+                except queue.Empty:
+                    pass  # IOPub not connected yet: ask again
+                else:
+                    client._handle_kernel_info_reply(msg)
+                    _drain_iopub(client)
+                    return
+        now = time.monotonic()
+        if client.is_alive():
+            last_beat = now
+        elif now - last_beat > HEARTBEAT_GRACE:
+            raise RuntimeError(f"Kernel died before replying to kernel_info (no heartbeat for {HEARTBEAT_GRACE:.0f} s)")
+        if _server_says_dead():
+            raise RuntimeError("Kernel died before replying to kernel_info (the server reports it dead)")
+        if now > deadline:
+            raise RuntimeError(f"Kernel did not reply to kernel_info within {timeout:.0f} s")
+
+
+def _drain_iopub(client):
+    while True:
+        try:
+            client.get_iopub_msg(timeout=0.2)
+        except queue.Empty:
+            return
 
 
 def _discard_dead_session():

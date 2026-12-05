@@ -169,8 +169,8 @@ duplicate computation costs less than the lock.
 Cash's own work for a call -- building the key, looking it up, storing a
 result -- is Python code, and a Python process runs one thread's Python code
 at a time. In a thread pool that work does not overlap: eight threads pay it
-one after another. A miss costs about <!-- docnum:cc_cash_small_miss -->4.2 ms<!-- /docnum --> of it and
-the first hit of a key about <!-- docnum:cc_cash_small_first_hit -->609 µs<!-- /docnum -->
+one after another. A miss costs about <!-- docnum:cc_cash_small_miss -->1.8 ms<!-- /docnum --> of it and
+the first hit of a key about <!-- docnum:cc_cash_small_first_hit -->196 µs<!-- /docnum -->
 ([Per call of a decorated function](../../benchmarks.md#per-call-of-a-decorated-function)),
 while the uncached calls wait side by side. So from eight threads:
 

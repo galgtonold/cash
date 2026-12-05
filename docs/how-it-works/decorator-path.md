@@ -435,8 +435,8 @@ hits and misses on the statement's badge; see
 ## A hit met again
 
 With the C extension, cash remembers each hit it serves and serves the same
-call again without building the key: about <!-- docnum:cc_cash_small_hit -->0.96 µs<!-- /docnum -->
-instead of about <!-- docnum:cc_cash_small_first_hit -->609 µs<!-- /docnum -->
+call again without building the key: about <!-- docnum:cc_cash_small_hit -->0.33 µs<!-- /docnum -->
+instead of about <!-- docnum:cc_cash_small_first_hit -->196 µs<!-- /docnum -->
 ([measured](../benchmarks.md#per-call-of-a-decorated-function)). It does so only while nothing the key reads has
 changed, which the interpreter's watchers report as it happens: the
 function's code, defaults and closure, the globals, classes and helpers it
