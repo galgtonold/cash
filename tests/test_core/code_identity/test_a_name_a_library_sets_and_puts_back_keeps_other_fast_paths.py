@@ -71,13 +71,51 @@ def _fast(cached, *args):
     return result, hit_memo.status()["fast_hits"] > before
 
 
+#: How long the watched world must stand still, with the memo still not
+#: serving, before the wait gives up: a rescan is due at most
+#: `HitMemo.RESCAN_AFTER_S` after the last, and two calls arm it.
+STILL_FOR = 5 * hit_memo.HitMemo.RESCAN_AFTER_S + 1.0
+#: ... and how many calls it must have made in that still world. A worker
+#: late in an xdist run holds ~2M objects, and one full collection of them
+#: stops it for most of a second: time passes, no call is made.
+STILL_CALLS = 20
+#: How long the wait goes on while the world keeps moving: three waits a
+#: test, under the 30 s per-test timeout.
+MOVING_FOR = 8.0
+
+
 def _settle(cached, *args):
-    """Call until a call is served from the fast path. Another test's
-    leftovers (xdist) can move the world now and then, and the memo then
-    waits before it looks again (`HitMemo.RESCAN_AFTER_S`)."""
-    deadline = time.monotonic() + 5 * hit_memo.HitMemo.RESCAN_AFTER_S + 1.0
+    """Call until a call is served from the fast path.
+
+    The memo arms only in a world that holds still across a few calls. In
+    an xdist worker the world moves now and then (a collection freeing a
+    class an earlier test's scan watched moves it), and the memo then waits
+    before it looks again (`HitMemo.RESCAN_AFTER_S`); and the worker stalls
+    now and then (a full collection of its heap). So the wait counts the
+    calls and the time since the world last moved, not the time since it
+    began: a memo that does not arm in a world standing still fails, a
+    world that never stands still fails too, each saying so."""
+    start = still_since = time.monotonic()
+    epochs = hit_memo.world_epochs()
+    calls = still_calls = moved = 0
     while not _fast(cached, *args)[1]:
-        assert time.monotonic() < deadline, "not served from the fast path: the test proves nothing"
+        calls += 1
+        now = time.monotonic()
+        if hit_memo.world_epochs() != epochs:
+            epochs = hit_memo.world_epochs()
+            moved += 1
+            still_since, still_calls = now, 0
+        else:
+            still_calls += 1
+        assert now - still_since < STILL_FOR or still_calls < STILL_CALLS, (
+            f"not served from the fast path in a world that stood still {now - still_since:.2f} s "
+            f"over {still_calls} calls ({calls} calls, {moved} with a move): the test proves nothing: "
+            f"{hit_memo.status()}"
+        )
+        assert now - start < MOVING_FOR, (
+            f"the world moved around {moved} of {calls} calls for {now - start:.1f} s: no still world "
+            f"to arm the memo in: the test proves nothing: {hit_memo.status()}"
+        )
         time.sleep(0.01)
 
 
