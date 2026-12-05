@@ -75,18 +75,18 @@ key lookup) on top of the write.
 
 What one call through `@cash.cache` costs when the function body does
 almost nothing, next to `functools.lru_cache` and `joblib.Memory`. With a
-small argument, a miss costs about <!-- docnum:cc_cash_small_miss -->2.2 ms<!-- /docnum -->, the first hit
-of a key in a process about <!-- docnum:cc_cash_small_first_hit -->278 µs<!-- /docnum -->, and the same
-call met again about <!-- docnum:cc_cash_small_hit -->0.43 µs<!-- /docnum -->. An 8 MB array argument is
-hashed by content on every call: about <!-- docnum:cc_cash_array_hit -->2.0 ms<!-- /docnum --> on a hit.
+small argument, a miss costs about <!-- docnum:cc_cash_small_miss -->4.2 ms<!-- /docnum -->, the first hit
+of a key in a process about <!-- docnum:cc_cash_small_first_hit -->609 µs<!-- /docnum -->, and the same
+call met again about <!-- docnum:cc_cash_small_hit -->0.96 µs<!-- /docnum -->. An 8 MB array argument is
+hashed by content on every call: about <!-- docnum:cc_cash_array_hit -->5.3 ms<!-- /docnum --> on a hit.
 
 **Per-call cost, with a body that does almost nothing:**
 
 | Cache | Hit met again | First hit of a key | Miss | Hit, 8 MB array | Miss, 8 MB array |
 |---|---:|---:|---:|---:|---:|
-| `@cash.cache` | <!-- docnum:cc_cash_small_hit -->0.43 µs<!-- /docnum --> | <!-- docnum:cc_cash_small_first_hit -->278 µs<!-- /docnum --> | <!-- docnum:cc_cash_small_miss -->2.2 ms<!-- /docnum --> | <!-- docnum:cc_cash_array_hit -->2.0 ms<!-- /docnum --> | <!-- docnum:cc_cash_array_miss -->6.2 ms<!-- /docnum --> |
-| `lru_cache` | <!-- docnum:cc_lru_cache_small_hit -->0.03 µs<!-- /docnum --> | <!-- docnum:cc_lru_cache_small_first_hit -->0.04 µs<!-- /docnum --> | <!-- docnum:cc_lru_cache_small_miss -->0.08 µs<!-- /docnum --> | not supported | not supported |
-| `joblib.Memory` | <!-- docnum:cc_joblib_small_hit -->125 µs<!-- /docnum --> | <!-- docnum:cc_joblib_small_first_hit -->169 µs<!-- /docnum --> | <!-- docnum:cc_joblib_small_miss -->1.4 ms<!-- /docnum --> | <!-- docnum:cc_joblib_array_hit -->14 ms<!-- /docnum --> | <!-- docnum:cc_joblib_array_miss -->14 ms<!-- /docnum --> |
+| `@cash.cache` | <!-- docnum:cc_cash_small_hit -->0.96 µs<!-- /docnum --> | <!-- docnum:cc_cash_small_first_hit -->609 µs<!-- /docnum --> | <!-- docnum:cc_cash_small_miss -->4.2 ms<!-- /docnum --> | <!-- docnum:cc_cash_array_hit -->5.3 ms<!-- /docnum --> | <!-- docnum:cc_cash_array_miss -->14 ms<!-- /docnum --> |
+| `lru_cache` | <!-- docnum:cc_lru_cache_small_hit -->0.07 µs<!-- /docnum --> | <!-- docnum:cc_lru_cache_small_first_hit -->0.05 µs<!-- /docnum --> | <!-- docnum:cc_lru_cache_small_miss -->0.12 µs<!-- /docnum --> | not supported | not supported |
+| `joblib.Memory` | <!-- docnum:cc_joblib_small_hit -->1.2 ms<!-- /docnum --> | <!-- docnum:cc_joblib_small_first_hit -->2.4 ms<!-- /docnum --> | <!-- docnum:cc_joblib_small_miss -->9.2 ms<!-- /docnum --> | <!-- docnum:cc_joblib_array_hit -->24 ms<!-- /docnum --> | <!-- docnum:cc_joblib_array_miss -->35 ms<!-- /docnum --> |
 
 - **A hit** in the same process comes from cash's memory tier. A hit in a
   later process reads from disk: add the restore cost above.
@@ -106,8 +106,8 @@ hashed by content on every call: about <!-- docnum:cc_cash_array_hit -->2.0 ms<!
 
 Source: `python benchmarks/measure_call_cost.py`, the median of three
 rounds, committed as `benchmarks/call_cost.frozen.csv` with the machine it
-ran on: a 4-core 2.1 GHz Xeon virtual machine (Linux, Python
-<!-- docnum:cc_python -->3.14<!-- /docnum -->, cash <!-- docnum:cc_cash_version -->0.15.0<!-- /docnum -->, joblib
+ran on: a 32-core (logical) Intel Core i9-14900K desktop (Windows 11, Python
+<!-- docnum:cc_python -->3.14<!-- /docnum -->, cash <!-- docnum:cc_cash_version -->0.16.0<!-- /docnum -->, joblib
 <!-- docnum:cc_joblib_version -->1.6.0<!-- /docnum -->, NumPy <!-- docnum:cc_numpy_version -->2.5.5<!-- /docnum -->), shared with other
 jobs at the time. Read the figures as order of magnitude, and run the
 script for your own.
