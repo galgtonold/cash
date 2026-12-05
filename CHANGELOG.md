@@ -83,7 +83,9 @@ the end.
   it, is not stored), `CACHE-IDENTITY-UNCHECKED` (that check could not
   finish; the result is stored), `KEY-NATIVE-READ-UNSEEN` (a compiled reader
   opened a file cash cannot see), `CACHE-FORMAT-NEWER` (the cache was
-  written by a newer cash and is left alone), `CACHE-PANDAS-UNTESTED` (a
+  written by a newer cash and is left alone), `CACHE-FORMAT-OLDER-LEFT` (an
+  older cash's cache found above the script is left alone and not used),
+  `CACHE-PANDAS-UNTESTED` (a
   pandas newer than the newest tested: every frame is hashed in full), and
   `CACHE-HIT-COPIES-HELD` (above).
 
@@ -168,7 +170,13 @@ the end.
   cache kept serving rows from before an upgrade, Redis and S3 served every
   format to every version, and two cash versions sharing a cache folder
   deleted each other's results in turn. An older cash now leaves a newer
-  one's folder or database alone (`CACHE-FORMAT-NEWER`).
+  one's folder or database alone (`CACHE-FORMAT-NEWER`). A cache an older
+  cash left in a folder above the script, found only by looking upward, was
+  cleared as stale; it is now left alone and a new one is made beside the
+  script (`CACHE-FORMAT-OLDER-LEFT`).
+- **A cell below a slow import was stored to disk when memory was enough.**
+  The import's time counted toward what rebuilding the reader costs, so a
+  cheap reader was kept on disk; an import-only statement now adds nothing.
 - **Different DataFrames shared a cache entry.** A frame whose column index
   differed only in kind (categories S, M, L against L, M, S; int32 against
   int64 labels; a `RangeIndex` against its numbers), a frame with
