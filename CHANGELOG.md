@@ -7,69 +7,309 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-- A `@cash.cache` call reaching scikit-learn is now checked on its
-  configuration. `sklearn.set_config(transform_output="pandas")`, a
-  `sklearn.config_context(...)` block and `sklearn.get_config()` read in the
-  function were not seen: scikit-learn keeps its configuration per thread
-  (`threading.local`), and cash stopped at that holder, so a call after the
-  change was served the ndarray made before it, and a DataFrame stored
-  inside a `config_context` block was served after it. A setting a library
-  keeps in a `threading.local` is now read as the calling thread sees it,
-  and a changed one misses with `library setting changed`.
-- In a notebook, a library setting changed in one cell now reruns a cached
-  statement in another that reaches the library through a name it imported
-  or a method. After `sklearn.set_config(transform_output="pandas")`,
-  `Y = StandardScaler().fit_transform(X)` was restored as the ndarray made
-  before it, and after `pd.set_option("display.precision", 2)`,
-  `s = df.to_string()` kept the old digits: a setting moved only the lineage
-  of the module it was called on. On Python 3.12 and newer the statement's
-  run records the library settings it read, as a `@cash.cache` call does,
-  and a changed one reruns it, with the setting named on the badge. Below
-  3.12, or with `CASH_TRACE=0`, `KEY-LIBRARY-STATE-UNSEEN` says once that
-  these are not checked.
-- A `@cash.cache` call that fits a scikit-learn estimator is served in a new
-  process again. threadpoolctl lists its libraries' names from a set, in an
-  order each process's string hashing makes anew, and the settings check
-  kept that list, so every new process missed.
+## [0.16.0] - unreleased-date
+
+This release closes many gaps where a cached call or notebook statement
+served a stale answer: functions that change a global they read, library
+upgrades the function's own code does not name, library settings read
+through a per-thread holder or a logger, files opened through `os.open`
+or by compiled readers, results holding an `id()`, and notebook state that
+was not rebuilt after a kernel restart. Shared SQLite, Redis and S3 caches
+now keep each cash version's entries apart, and clearing them no longer
+touches anything else in the bucket or database. `frozen=True` results are
+handed back as one object, and Python 3.12 is now the oldest supported
+version.
+
+**Python 3.10 and 3.11 are no longer supported, and existing cache entries
+are deleted once.** Read **Breaking** before upgrading, and **Upgrading** at
+the end.
+
+### Breaking
+
+- **Python 3.12 or newer is required.** 3.10 and 3.11 lacked
+  `sys.monitoring`, so cash ran a weaker engine there (no run-time trace, no
+  C extension). pip on an older Python keeps installing 0.15. The `tomli`
+  dependency is gone.
+- **Existing cache entries are deleted once.** The cache format went from
+  version 11 to 12: a notebook statement's entry now records what it changed
+  outside the names it binds, so a cell run alone after a restart can rebuild
+  it. The first time 0.16 opens a cache folder an older cash wrote, it
+  deletes the old entries, and the first run afterwards recomputes
+  everything. Every key of a pandas DataFrame changed too (see **Fixed**).
+- **SQLite, Redis and S3 caches now carry the cache format.** A SQLite
+  database written by an older cash is emptied when 0.16 opens it. Redis keys
+  and S3 objects are now named `<prefix>f12:...` and `<prefix>f12/...`, so
+  entries a 0.15 build wrote (no format in the name) are no longer read.
+  `clear()` still removes them. Anything that read or wrote these names
+  directly must follow the new layout.
+
+### Added
+
+- **`frozen=True` hits hand back the same object.** As `functools.lru_cache`
+  does, every hit of a stored entry now returns the object the last hit
+  handed out, instead of a new copy each time. That object is checked
+  unchanged before each hit (NumPy arrays are handed out read-only); one
+  that was changed is never handed out again, `KEY-FROZEN-MUTATED` names
+  the caller once, and the next hit reads a fresh copy. A frozen result
+  passed into another cached call is now checked unchanged at every use,
+  not every 64th. A big result held elsewhere that hits keep copying gets
+  the new `CACHE-HIT-COPIES-HELD` hint to try `frozen=True`.
+- **`# @cash:assume-safe` covers process-setting changes in a decorated
+  function.** On a line, on the `def` line, or as `with cash.assume_safe():`,
+  the waiver now lets a call that changes a process setting (`np.seterr`, a
+  logger's level or handler, `warnings.simplefilter`, `sys.path`,
+  `os.chdir`, `atexit.register`, `rcParams`, ...) be stored, with the same
+  reach it has for a file write. The `def`-line comment also waives an
+  environment write. A waiver around the call of the cached function does
+  not reach into it.
+- **Attributes an estimator sets on an object it holds are replayed.** A
+  call that sets attributes on an object one level down (a transformer an
+  estimator holds as `self.kernel`) is now stored, and a hit sets them on
+  that same object, as a plain run does.
+- **Compute-once locking is a setting.** `cash.configure(use_locking=True)`,
+  `CASH_USE_LOCKING=1` or `use_locking` in `[tool.cash]` turn it on for the
+  default instance; before, it needed a hand-made `Cash(use_locking=True)`.
+- **Type checkers understand `@cash.cache`.** pyright no longer flags the
+  decorator line and mypy keeps the function's signature. The new
+  `cash.CachedCallable` protocol types `cache_info`, `cache_clear` and
+  `explain`.
+- **`cash.clear_all()`** empties the entries of every function decorated in
+  the process, as `Cash.clear_all()` does on an instance.
+- **Misspelled `CASH_*` variables are reported.** `CASH_DISABLED=1` or
+  `CASH_MAX_CACHE_SZE=1GB` silently did nothing; a name close to a setting's
+  now warns `CONFIG-UNKNOWN-KEY` and names the one meant.
+- **New warnings**, each on the Warnings page: `STORE-IDENTITY-HELD` (a
+  result holding the `id()` of a live object, or a weak reference outside
+  it, is not stored), `CACHE-IDENTITY-UNCHECKED` (that check could not
+  finish; the result is stored), `KEY-NATIVE-READ-UNSEEN` (a compiled reader
+  opened a file cash cannot see), `CACHE-FORMAT-NEWER` (the cache was
+  written by a newer cash and is left alone), `CACHE-FORMAT-OLDER-LEFT` (an
+  older cash's cache found above the script is left alone and not used),
+  `CACHE-PANDAS-UNTESTED` (a
+  pandas newer than the newest tested: every frame is hashed in full), and
+  `CACHE-HIT-COPIES-HELD` (above).
 
 ### Changed
-- A `@cash.cache` call that read something cash cannot check is no longer
-  stored. A file a library opens in compiled code with the native file hook
-  off (always on macOS, or with `CASH_NATIVE_FILE_HOOK=0`:
-  `KEY-NATIVE-READ-UNSEEN`), a read cash failed to record
-  (`KEY-READ-UNRECORDED`), a file it cannot stat or a remote object it could
-  not ask is a dependency that is never fresh, so each call wrote an entry
-  that was never served (16 MB over three calls of a pyogrio reader) and the
-  next miss said `file changed`. The call now runs uncached, and the next
-  miss says `not stored last time: <reader> read <file> in compiled code,
-  which cash cannot check` (or what else could not be checked).
-- `KEY-LIBRARY-STATE-UNSEEN` (said once per process where a `@cash.cache`
-  call's library settings cannot be checked: before Python 3.12, with
-  `CASH_TRACE=0`, a coroutine, a returned iterator) is now said for the first
-  call stored, whatever the function's own code names. It was said only when
-  that code named a library (`np.sum`), so a function reaching one through
-  an argument (`df.to_string()`, `model.fit(X)`), served stale after
-  `pd.set_option(...)`, was stored without a word.
-- In a `@cash.cache` function, `# @cash:assume-safe` and
-  `with cash.assume_safe():` now waive a change to a process setting
-  (`atexit.register`, `np.seterr`, a logger's level or handler,
-  `warnings.simplefilter`, `sys.path`, `sys.setrecursionlimit`,
-  `signal.signal`, `os.chdir`, `rcParams`, `copyreg`,
-  `warnings.formatwarning` and the rest) as they waive a file write, so the
-  call is stored instead of running every time. The comment on a line waives
-  the changes that line makes, including in the functions it calls; on the
-  `def` line, every change the function makes, an environment write
-  included; the block, the changes made while it runs. A change outside
-  every waiver, or a waiver around the call of the cached function, still
-  keeps the call from being stored, and the warning now names these fixes.
-- In a `@cash.cache` function, `# @cash:assume-safe` on the lines that read
-  or change a module global now covers that global's `[mutable_global]`
-  finding in `IMPURE-SIDE-EFFECTS`. The finding is listed once for each such
-  line (`line 4: [mutable_global] reads module global 'RUNS' ...`) and goes
-  away once every one of them is waived. Before, a waived
-  `RUNS.append(x)` still warned, and only the comment on the `def` line
-  (which still works) reached it. The key does not change.
+
+- **Hits, first calls and notebooks cost less.** Among the larger gains: a
+  new process finds the analysis of the functions a call reaches on disk
+  instead of redoing it (it was written to the wrong folder with a
+  `Cash(cache_dir=...)` of your own); an argument's class is keyed by the
+  methods the call ran rather than all its code; library versions are read
+  without importing `importlib.metadata`; a notebook beside millions of small
+  records no longer spends seconds per cell checking who shares them; and
+  geopandas columns of points are stored as coordinates.
+- **The first hit of a large result held in memory costs less.** Handing
+  out a million parsed records for the first time, which readies the copy
+  for later hits, took longer than building them; it now takes about half
+  the build's time.
+- **Calls whose reads cash cannot check are not stored.** A file a library
+  opens in compiled code with the native file hook off (always on macOS),
+  a read cash failed to record, a file it cannot stat or a remote object it
+  could not ask made an entry that could never be served (16 MB over three
+  calls of a pyogrio reader). The call now runs uncached and the next miss
+  says `not stored last time` and why.
+- **Lazy initialisation of a global is cached.** `global W; if W is None:
+  W = load(); return W` is keyed by `W` once it is set, and a counter the
+  result never reads (`N += 1`) is cached with `IMPURE-SIDE-EFFECTS`, as
+  before. Other writes to a global the call reads now run uncached (see
+  **Fixed**).
+- **Calls with `key=` that change an argument in place are stored**, with
+  the state they leave it in, instead of running every time.
+- **`KEY-LIBRARY-STATE-UNSEEN` is a `CashImpurityWarning`** (still a
+  subclass of `CashCacheIneffectiveWarning`), and it is said for the first
+  call stored where library settings cannot be checked, not only when the
+  function's own code names a library.
+- **`@cash.cache` refuses a class, a `property`, a `classmethod` or a
+  number** with a `TypeError` on the decorator line that names the fix.
+  Before, it replaced a class with a function, read a property as a bound
+  method, or failed at the first call.
+- **Warnings say more.** An unhashable argument's warning names the
+  attribute that cannot be hashed (`self.lock`); `IMPURE-SIDE-EFFECTS`
+  lists each line that reads a module global, and `# @cash:assume-safe` on
+  that line now waives it; a second function under the same warning code
+  keeps its own finding; `KEY-UNHASHABLE-GLOBAL` names a library object's
+  state left out of the key (`s3.get_object`, `ax.plot`).
+- **A waiver caches a notebook statement whose callee cash could not
+  analyse**, where the callee's code is keyed another way.
+- **The memory tier counts each entry's overhead** (about 1,100 bytes), so
+  its byte limit and memory-pressure shedding hold for many small results,
+  and the disk tier keeps the metadata of the 20,000 keys used last instead
+  of every key the process touched.
+- **Library rules in notebooks follow the code read, not one exact
+  version.** scikit-learn's and NumPy's pickling rules stayed off on any
+  release but one, so those statements ran after every restart.
+  `%cash_status` lists each rule as on or off.
+- **Smaller surface fixes.** `%cash_status` prints once instead of twice;
+  `cash info` names the version on its first line; `print(f.explain(...))`
+  shows local times and rounded seconds; `%cash_provenance` prints plain
+  text like the other magics; `dir(cash)` lists only public names;
+  `blake3` is required on CPython only, where it has wheels.
+
+### Removed
+
+- **The `KEY-UNRESOLVED-CALL` warning**, which only Python 3.10 and 3.11
+  raised.
+
+### Fixed
+
+- **A function that changes a global it reads returned its first answer for
+  good.** `LOG.append(x); return len(LOG)` returned 1, 1, 1 where Python
+  returns 1, 2, 3; `global G; G += 1; return x + G` and `nonlocal` counters
+  did the same, and a hit left the global behind. A call that rebinds a
+  class attribute (`Cfg.count += 1`) was stored and a hit skipped it. These
+  now run uncached with `IMPURE-SCOPE-MUTATION`; `# @cash:assume-safe` or
+  `assume_safe=True` caches them as before.
+- **Upgrading a library served results its old version computed** when the
+  function's own code named no library: `def summarise(df): return
+  df.describe()` kept the old answer after `pip install -U pandas`. The
+  versions of the libraries an argument's classes come from (and a
+  reinstalled package of your own reached through `self`) are now keyed.
+  Every function taking a frame, array or model recomputes once.
+- **Clearing a Redis or S3 cache deleted other data.** `clear()` removed
+  everything the prefix matched, so prefix `team` also deleted
+  `team-reports/q3.pdf`, and an empty prefix the whole bucket or database.
+  Only cache entries are removed now.
+- **Shared caches served or deleted another version's entries.** A SQLite
+  cache kept serving rows from before an upgrade, Redis and S3 served every
+  format to every version, and two cash versions sharing a cache folder
+  deleted each other's results in turn. An older cash now leaves a newer
+  one's folder or database alone (`CACHE-FORMAT-NEWER`). A cache an older
+  cash left in a folder above the script, found only by looking upward, was
+  cleared as stale; it is now left alone and a new one is made beside the
+  script (`CACHE-FORMAT-OLDER-LEFT`).
+- **A cell below a slow import was stored to disk when memory was enough.**
+  The import's time counted toward what rebuilding the reader costs, so a
+  cheap reader was kept on disk; an import-only statement now adds nothing.
+- **Different DataFrames shared a cache entry.** A frame whose column index
+  differed only in kind (categories S, M, L against L, M, S; int32 against
+  int64 labels; a `RangeIndex` against its numbers), a frame with
+  `allows_duplicate_labels=False`, and Arrow dictionary columns over
+  different dictionaries keyed alike. A frame whose labels were changed
+  through `np.asarray(df.index)` kept its old key.
+- **Different callables and flags shared a key.** Two sentinels
+  `KEEP = object()` and `DROP = object()` keyed alike, so
+  `clean(rows, missing=DROP)` was served `clean(rows)`; a bound method was
+  keyed without its instance, a closure over a closure without the inner
+  captures, a function without its attributes, a module-level `partial`
+  passed on (not called) not at all; `settings.WIDTH` read in a class body
+  and the imports of a function naming more than 255 things were left out.
+  Edits to any of these served the old result.
+- **Library settings were missed.** scikit-learn's
+  `set_config(transform_output="pandas")` and `config_context` were not seen
+  (its settings live in a `threading.local`); a notebook statement reaching
+  a library through an imported name or a method (`df.to_string()`) kept its
+  result after `pd.set_option(...)`; `plt.rcParams["font.size"] = 7` was not
+  seen by a reader; a logger read through a property, a nested container or
+  `logging.getLogger(...)` inside a decorated body kept its old level. These
+  now miss with the setting named. A scikit-learn fit is served in a new
+  process again (it missed every time), and a call served inside
+  scikit-learn's own `config_context` no longer misses on every outer call.
+- **Process settings read through a getter were served stale**:
+  `sys.getrecursionlimit()`, `atexit._ncallbacks()`, `gc.get_threshold()`,
+  `socket.getdefaulttimeout()`, `signal.getsignal()`, `resource.getrlimit()`,
+  the locale, the time zone after `time.tzset()`, `os.umask` and
+  `calendar.firstweekday()`. `hash()` of text and `os.getpid()` returned the
+  first process's value in every later one; both are now keyed.
+- **File and remote reads were missed.** `os.open(p, os.O_RDONLY)` reads
+  were not tracked; on macOS, files opened by `cv2.imread`, `netCDF4`,
+  DuckDB or GDAL (pyogrio, fiona) were not either, and now warn
+  `KEY-NATIVE-READ-UNSEEN`. A polars `LazyFrame` over `s3://` was keyed by
+  its URL only, and a remote object replaced while a call ran stored the old
+  result under the new object's token.
+- **Results holding an `id()` were served with an old address.** A result
+  holding `f"run-{id(x)}"`, a default repr or a weak reference was stored
+  and served in another process; now it is refused with
+  `STORE-IDENTITY-HELD`. In notebooks, an `id()` spelled anywhere in a text
+  or held in a `pd.array` is found, and what is built from such a value
+  follows it.
+- **Notebook cells run alone after a restart computed on missing state.** A
+  list a helper appends to (`record(21)`, `f = lst.append; f(4)`, `map`) was
+  empty; `logging.getLogger("x").disabled = True`, `del os.environ["K"]`,
+  a logger level, `np.seterr` or a recursion limit set above were not made
+  again; a statement using `eval` or `globals()[...]` raised `NameError`; a
+  seed set through your own `set_seed(5)` was not put back, and a seeded
+  `for` loop drew other numbers.
+- **Notebook statements were served wrong values.** Two loop passes over
+  equal items (`for p in [3, 3]: r = train(p)`) got the same draw; rerunning
+  `b` then `a` under one seed gave `a` the number of `b`; a saved edit below
+  a re-simulated cell was ignored; names captured by `match` were read as
+  inputs; a class named only in type hints, and registries filled by
+  decorators (`@app.route`, `singledispatch`), kept their old version after
+  an edit above; a restored frame no longer was the object `id(df)` or a
+  `weakref` above held.
+- **Notebook statements with side effects were restored instead of run.**
+  `get_ipython().magic('ls')` replayed an old listing; `from subprocess
+  import run` or `from requests import post` under another name was not run
+  or sent; a call through a stored bound method or `partial` holding an
+  iterator, stream or lock skipped its effect; a helper built by `exec`
+  reading `os.environ` or the clock, or a callee cash could not analyse (a
+  fresh UUID), was stored.
+- **Crashes and errors from cash.** A cached call made while another thread
+  imported NumPy or pandas raised `AttributeError`; two threads making their
+  first cached call at once made every later import raise `RecursionError`;
+  a call could fail with `dictionary changed size during iteration`, and two
+  threads hitting one entry got the same object or `IndexError`; SQLite
+  raised `database is locked` with a few processes (now a recompute);
+  `pool.map(np.random.seed, ...)` and `pool.map(os.path.getsize, ...)` failed
+  to pickle once cash was imported; a deeply nested statement (a sum of 400
+  terms) raised `RecursionError`; scipy's f2py types and Cython 3.3 functions
+  raised inside cash; on Python 3.14 an annotation imported under
+  `TYPE_CHECKING` raised `NameError` at decoration.
+- **Another thread's work was blamed on a call.** A heartbeat or server
+  thread changing the environment, a logger or a random stream made a
+  function run uncached for good or be marked as drawing random numbers.
+  Such a call is now left unstored once and settled on the next one; on
+  Linux, idle threads no longer count.
+- **A metaclass with its own `__getattribute__` kept calls out of the
+  cache.** cash ran the hook while reading the class, and took the hook's
+  effect for the call's.
+- **Memory.** A cached function defined inside another function, and a
+  discarded `Cash`, were never freed (18 KB per call); a value a traced call
+  on Python 3.12 let go of stayed alive until it returned; the eviction
+  index grew by a line per hit (80 MB after a few hundred runs); after
+  `cash clear` under a running process, every write evicted fresh results
+  and warned `CACHE-THRASH`.
+- **Calls that never hit.** A method that sets attributes on `self` while
+  the body cannot be traced missed every time; a cached closure was served
+  the wrong value once its variable went back to an earlier one (1, 9, 1);
+  `fit_est(Est(), X)` in a notebook missed on every new but equal
+  estimator; lmfit composite models, numba-compiled helpers and functions
+  reading `type(f).__name__` ran uncached; a `# @cash:persist` loop of small
+  frames was refused three runs in four.
+- **A notebook loop over many records was checked twice.** The check of
+  what the loop's objects share walked every record a second time when that
+  walk could not change its answer, doubling its cost
+  (`for p in points: total += p.x` over 200,000 records), so on a busy
+  machine it gave up as out of time instead of naming what the records are
+  shared with. It now walks them once.
+- **Notebook display.** A cell's open figures were drawn before its value
+  was shown (`plt.ylabel` showed a drawn position), and a warning quoted one
+  statement instead of its whole line.
+
+### Upgrading
+
+**Python 3.12 or newer.** Upgrade the interpreter first; pip keeps 0.15 on
+3.10 and 3.11.
+
+**The cache folder and SQLite caches are cleared once.** The first run
+afterwards computes everything again. If you share a folder between
+machines, upgrade them together: 0.16 leaves a newer cash's cache alone, but
+0.15 opening a 0.16 folder clears it.
+
+**Redis and S3 entries from 0.15 are no longer read.** They stay in the
+store until you clear it with the backend's `clear()`, which now removes
+cache entries of every format and nothing else.
+
+Then:
+
+- Decorated functions that change a global or captured variable they also
+  read now run every time (`IMPURE-SCOPE-MUTATION`). If skipping the change
+  on a hit is fine, add `# @cash:assume-safe` to the line or pass
+  `assume_safe=True`.
+- On macOS, a function reading files through a compiled reader (GDAL,
+  netCDF4, OpenCV, DuckDB) now runs uncached with `KEY-NATIVE-READ-UNSEEN`;
+  name the file with `file_depends_on=` to cache it again.
 
 ## [0.15.0] - 2026-11-18
 

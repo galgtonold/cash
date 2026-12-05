@@ -168,7 +168,7 @@ def opaque(cls: type) -> type:
     return cls
 
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 
 
 def _get_global_cash():

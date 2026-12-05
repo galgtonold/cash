@@ -62,8 +62,8 @@ further fixes.
 ## Pinning
 
 Pin cash like any dependency you rely on, for example
-`cash-lib<!-- docnum:version_pin -->~=0.15.0<!-- /docnum -->` to take patch
-releases but not <!-- docnum:version_next_minor -->0.16<!-- /docnum -->, and
+`cash-lib<!-- docnum:version_pin -->~=0.16.0<!-- /docnum -->` to take patch
+releases but not <!-- docnum:version_next_minor -->0.17<!-- /docnum -->, and
 read the CHANGELOG before you move to a new minor release.
 
 ## Related
