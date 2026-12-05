@@ -839,6 +839,44 @@ _NO_STATE = (
 _PYTHON = ".".join(map(str, sys.version_info[:3]))
 
 
+def _asking(asked: list[str]) -> Callable[[str], bool]:
+    """An *anchorable* for `unrestorable_output_reason` that takes no
+    anchor and notes in *asked* each variable it was asked about. The
+    check walks as it does with none (`share_group` takes no anchor, and
+    takes nothing back), so what it asked is what a retry with anchors
+    asks first."""
+
+    def anchorable(name: str) -> bool:
+        asked.append(name)
+        return False
+
+    return anchorable
+
+
+def _remembered(anchorable: Callable[[str], bool]) -> Callable[[str], bool]:
+    """*anchorable*, asked once per name: a digest per variable, asked
+    first by `_anchors_could_help` and again by the retry."""
+    known: dict[str, bool] = {}
+
+    def remembered(name: str) -> bool:
+        answer = known.get(name)
+        if answer is None:
+            answer = known[name] = anchorable(name)
+        return answer
+
+    return remembered
+
+
+def _anchors_could_help(asked: list[str], anchorable: Callable[[str], bool]) -> bool:
+    """Whether the share check's retry with anchors can end otherwise than
+    its first walk: only when one of the variables that walk *asked* about
+    can be an anchor. With none, the retry asks the same variables, takes
+    none, walks the same objects and refuses the same. A loop over a list
+    of 200,000 records walked them twice for it, 0.06 s each, past its
+    0.1 s budget on a slower machine."""
+    return any(map(anchorable, dict.fromkeys(asked)))
+
+
 def _cut_short_why(what: str, budget: float) -> str:
     """Why a statement whose share check was cut short re-runs: out of time,
     or a Python that cannot read what holds an object (`heap_unreadable`)."""
@@ -4510,6 +4548,9 @@ class StatementProcessor:
                 # and alias check of a frame of two million records, a
                 # second a statement, student_8).
                 values_passed: list[bool] = []
+                # The variables the check asked about as anchors, none taken
+                # (`_anchors_could_help`).
+                asked: list[str] = []
                 reason = unrestorable_output_reason(
                     outputs,
                     captured_vars,
@@ -4524,8 +4565,15 @@ class StatementProcessor:
                     shared_owners=owners,
                     homes=homes,
                     identity_known=None if run.memo_changes else run.identity_verdicts,
+                    anchorable=_asking(asked),
                 )
-                if reason is not None and holders is not None and values_passed:
+                anchorable = _remembered(self._anchorable(run))
+                if (
+                    reason is not None
+                    and holders is not None
+                    and values_passed
+                    and _anchors_could_help(asked, anchorable)
+                ):
                     # Not when a value refused on its own: the retry checks
                     # the same values, and is refused the same (a list of
                     # 1.3 million Timedeltas was walked twice for it).
@@ -4547,7 +4595,7 @@ class StatementProcessor:
                         gave_up=retry_gave_up,
                         inputs=run.inputs,
                         restored_into=run.metrics.get("stored_in_place") or (),
-                        anchorable=self._anchorable(run),
+                        anchorable=anchorable,
                         anchors=anchors,
                         anchor_links=anchor_links,
                         values_passed=values_passed,

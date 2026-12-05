@@ -10,6 +10,15 @@ simulation of the first loop took the second's: ``p.x = 4343`` moved
 ``total`` there and not at run time, and every Run All re-ran all eight
 statements above the last cell. A structure's edges are now read where the
 lineages it read match, as its outcome is.
+
+Both loops are marked ``@cash:persist``, which gives their share checks
+1 s (`SHARE_CHECK_PERSIST_FLOOR_S`) in place of 0.1 s. The first loop's
+check costs 0.1 to 0.6 s of CPU (two heap scans for what holds ``p`` on
+Python 3.14, more in a kernel reused by other tests), past the 0.1 s it
+had: it ended with the holder only where no budget check fell after the
+first 5 ms (on Linux, even at a 0.02 s budget), and on Windows under
+``-n 3`` it ran out. The second loop's check would take over 20 s, so it
+gives up within either budget.
 """
 
 import pytest
@@ -18,11 +27,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.loops, pytest.mark.timeout(60
 
 CELLS = [
     "%cash_badge print\nclass P:\n    def __init__(s, i):\n        s.x = i\npoints = [P(i) for i in range(200000)]",
-    "total = 0\nfor p in points:\n    total += p.x",
+    "# @cash:persist\ntotal = 0\nfor p in points:\n    total += p.x",
     "tp = tuple(points)",
     "p = tp[150000]",
     "p.x = 4343",
-    "total = 0\nfor p in points:\n    total += p.x  # 2",
+    "# @cash:persist\ntotal = 0\nfor p in points:\n    total += p.x  # 2",
     "n = len(points)",
 ]
 
@@ -43,11 +52,13 @@ def test_the_last_cell_reruns_nothing_above(nb_runner):
 
 
 def test_the_first_loop_is_checked_within_its_budget(nb_runner):
-    """The record step runs in a kernel: the first loop's share check ends
-    with the holder it found, not with its budget run out."""
-    nb_runner.create_notebook(CELLS[:2])
+    """What the test above stands on, in a kernel: the first loop's share
+    check ends with the holder it found, not with its budget run out, and
+    the second loop's gives up."""
+    nb_runner.create_notebook(CELLS)
     nb_runner.start_kernel()
     nb_runner.run_all()
     raw = nb_runner.get_raw_output(2)
     assert "holds an object another variable or container also holds" in raw, raw
     assert "would take longer" not in raw, raw
+    assert "would take longer" in nb_runner.get_raw_output(6), nb_runner.get_raw_output(6)
