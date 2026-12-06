@@ -40,10 +40,13 @@ jobs:
         run: |
           if [ "$FULL_TIER" = true ]; then
             # Keep the Python versions in step with the classifiers in pyproject.toml.
+            # Four shards each: one job running the whole suite passed the
+            # 55 min step limit (every main run from 2026-11-24 to 12-05
+            # timed out on it), and a Windows 3.14 shard of four takes ~30 min.
             unit='{
               "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
               "python-version": ["3.12", "3.13", "3.14"],
-              "shard": ["1/1"]
+              "shard": ["1/4", "2/4", "3/4", "4/4"]
             }'
             core='["3.12", "3.13", "3.14"]'
           else

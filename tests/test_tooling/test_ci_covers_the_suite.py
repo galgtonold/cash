@@ -219,11 +219,16 @@ class TestBothTiersRunTheSuite:
         cond = re.search(r"FULL_TIER: \$\{\{ (.+) \}\}", text).group(1)
         assert "github.event_name != 'push'" in cond and "refs/heads/main" in cond, cond
 
-    def test_the_full_tier_runs_every_os_and_python_whole(self):
+    def test_the_full_tier_runs_every_os_and_python_in_shards_one_to_n(self):
+        """Every OS and Python, split 1/N..N/N so each test runs once per pair
+        and no job runs the whole suite (one job passed the step's 55 min)."""
         full = _tiers()["full"]
         assert full["unit"]["os"] == ["ubuntu-latest", "windows-latest", "macos-latest"]
         assert full["unit"]["python-version"] == _supported_pythons()
-        assert full["unit"]["shard"] == ["1/1"]
+        shards = full["unit"]["shard"]
+        n = len(shards)
+        assert n > 1, shards
+        assert shards == [f"{i}/{n}" for i in range(1, n + 1)], shards
         assert full["core"] == _supported_pythons()
 
     def test_branch_shards_run_every_test_once_per_os_and_python(self):
