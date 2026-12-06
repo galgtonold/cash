@@ -107,9 +107,11 @@ def test_an_unrecorded_statement_reaching_a_library_warns_once(cash_magics, mock
     from cash.notebook import shadow
 
     monkeypatch.setattr(shadow, "SHADOW", None)
-    run_cash_cell(cash_magics, SETUP)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        # The setup's own ``pd.DataFrame(...)`` reaches pandas too: when it
+        # is stored, it is the statement that says so.
+        run_cash_cell(cash_magics, SETUP)
         run_cash_cell(cash_magics, SHOW)
         run_cash_cell(cash_magics, "# @cash:persist\nt = df.to_string()")
         run_cash_cell(cash_magics, "# @cash:persist\nu = 1 + 2")
