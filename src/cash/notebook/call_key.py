@@ -911,14 +911,20 @@ def holds_a_stream(fn) -> bool:
             # Walked with a seen set of its own: a function another part
             # met first is met here too, so the verdict kept is this
             # part's alone.
-            walked = []
+            # A kept `_HoldersMet` holds of the part only with its holders
+            # read again: ``CASH_CWATCH_VERIFY`` compares what it answers
+            # then (`_same_answer`), not the walk that went into them.
+            # Reused is told by identity, not by whether `compute` ran:
+            # the check runs it behind a reuse too.
+            computed: list[Any] = []
             found = value_watch.digest(
                 part,
-                lambda value: walked.append(value) or walk.part(value, walk.fresh_seen()),
+                lambda value: _noted(computed, walk.part(value, walk.fresh_seen())),
                 value_watch.KIND_NO_STREAM,
                 _kept_as_clean,
+                functools.partial(_same_answer, fn),
             )
-            if type(found) is _HoldersMet and not walked:
+            if type(found) is _HoldersMet and all(found is not done for done in computed):
                 # The table is as it was; the functions and classes it
                 # holds may not be: what they hold is read again.
                 found = walk.holders_now(found.holders)
@@ -960,6 +966,29 @@ class _HoldersMet:
 
 def _kept_as_clean(_value: Any, found: Any) -> bool:
     return found is _CLEAN or type(found) is _HoldersMet
+
+
+def _noted(computed: list, found: Any) -> Any:
+    computed.append(found)
+    return found
+
+
+def _same_answer(fn: Any, kept: Any, fresh: Any) -> bool:
+    """Whether a part's *kept* verdict, its holders read again as
+    `holds_a_stream` reads them, finds a stream exactly when a *fresh*
+    walk of the whole part does. Not ``kept == fresh``: a stream set on a
+    holder since (``helper.it = iter(...)``) is one the watchers never
+    see on the part, and the fresh walk, which goes into the holders,
+    finds it where the kept verdict leaves it to `holders_now`. Read with a
+    walk of its own, so the check adds nothing to the bounds of the
+    function's."""
+    if type(kept) is _HoldersMet:
+        from cash import value_watch
+
+        holds = _StreamWalk(fn, value_watch.shells()).holders_now(kept.holders) is _HOLDS
+    else:
+        holds = kept is _HOLDS
+    return holds == (fresh is _HOLDS)
 
 
 class _StreamWalk:
@@ -1008,9 +1037,12 @@ class _StreamWalk:
                 types = list(map(type, children))
                 kinds = set(types)
             for kind in kinds - ways.keys():
-                way = ways[kind] = _way_in(kind)
-                if way is _STREAM:
-                    return _HOLDS
+                ways[kind] = _way_in(kind)
+            # Each level, not only where a type is first met: *ways* outlives
+            # this part, and a walk that found a stream and went on (the
+            # self-check's walk behind a kept verdict) has its type in it.
+            if any(ways[kind] is _STREAM for kind in kinds):
+                return _HOLDS
             if any(ways[kind] is _RNG for kind in kinds):
                 clean = False
                 if any(_rng_of_its_own(item) for item in children if ways[type(item)] is _RNG):

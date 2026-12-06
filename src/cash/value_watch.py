@@ -402,17 +402,22 @@ def digest(
     compute: Callable[[Any], Any],
     kind: int = KIND_VALUE,
     keep: Callable[[Any, Any], bool] | None = None,
+    agree: Callable[[Any, Any], bool] | None = None,
 ) -> Any:
     """``compute(value)``, or the digest it gave before when the watchers
     prove *value* unchanged since then. *keep* says whether a computed
-    digest may be reused at all (an identity fallback may not)."""
+    digest may be reused at all (an identity fallback may not). *agree*,
+    for a digest that holds of *value* only with what the caller reads
+    again on each reuse: whether a reused digest and a fresh one give the
+    caller the same answer, which ``CASH_CWATCH_VERIFY=1`` checks in place
+    of their equality."""
     cw = _cw
     if cw is None:
         return compute(value)
     found = cw.check(value, kind)
     if type(found) is not int:
         if VERIFY:
-            _verify(value, compute, found)
+            _verify(value, compute, found, agree)
         return found
     if found == _FIRST and id(value) not in _ARM_FIRST:
         t0 = perf_counter()
@@ -428,7 +433,7 @@ def digest(
         found = cw.check(value, kind)
         if type(found) is not int:
             if VERIFY:
-                _verify(value, compute, found)
+                _verify(value, compute, found, agree)
             return found
         status = _ARMED
     if status != _ARMED and status != _ALREADY:
@@ -497,10 +502,12 @@ def peek(value: Any, kind: int = KIND_VALUE) -> Any:
 VERIFIED = [0]
 
 
-def _verify(value: Any, compute: Callable[[Any], Any], reused: Any) -> None:
+def _verify(
+    value: Any, compute: Callable[[Any], Any], reused: Any, agree: Callable[[Any, Any], bool] | None = None
+) -> None:
     fresh = compute(value)
     VERIFIED[0] += 1
-    if fresh != reused:
+    if fresh != reused if agree is None else not agree(reused, fresh):
         raise WatchMismatch(
             f"cash._cwatch reused a stale digest for a {class_module(type(value))}.{class_qualname(type(value))}: "
             f"{reused!r} != {fresh!r}"
