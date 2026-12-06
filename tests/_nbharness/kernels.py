@@ -754,9 +754,22 @@ class _WarmKernel:
 # given cash warning ever sees it. `_filters_mutated()` bumps the version stamp
 # those registries are validated against, which is what makes already-cached
 # "already warned" entries stale; clearing the dicts alone is not always enough.
+#
+# The filters themselves go back to the baseline too (taken with the module
+# baseline below). A cell's `warnings.simplefilter('error', CashImpurityWarning)`
+# is process state a fresh kernel starts without; left in a warm one, every
+# later test on that worker whose cell cash warns in raised instead.
+# Measured: decorator/test_decorator_restart_and_filedep.py's
+# test_no_spurious_impurity_warnings_in_kernel ahead of
+# directives/test_assume_safe_block_in_a_notebook.py's
+# [outside-the-block] case, whose expected impurity warning then raised
+# (CellExecutionError) -- every nightly on shard 1, which holds both.
 _REUSE_RESET_WARNING_REGISTRIES = """
 try:
     import sys as _sys, warnings as _warnings
+    _base_filters = getattr(_sys, '_cash_test_baseline_filters', None)
+    if _base_filters is not None and _warnings.filters != _base_filters:
+        _warnings.filters[:] = _base_filters
     for _mod in list(_sys.modules.values()):
         _reg = getattr(_mod, '__warningregistry__', None)
         if _reg:
@@ -849,7 +862,9 @@ _REUSE_CAPTURE_BASELINE = """
 import sys as _sys
 _sys._cash_test_baseline_modules = frozenset(_sys.modules)
 _sys._cash_test_baseline_syspath = list(_sys.path)
-del _sys
+import warnings as _warnings
+_sys._cash_test_baseline_filters = list(_warnings.filters)
+del _sys, _warnings
 """
 
 _REUSE_PURGE_TEST_MODULES = """
@@ -866,6 +881,8 @@ try:
         # sees it.
         _sys._cash_test_baseline_modules = frozenset(_sys.modules)
         _sys._cash_test_baseline_syspath = list(_sys.path)
+        import warnings as _warnings
+        _sys._cash_test_baseline_filters = list(_warnings.filters)
     else:
         _baseline_path = getattr(_sys, '_cash_test_baseline_syspath', None)
         if _baseline_path is not None:
