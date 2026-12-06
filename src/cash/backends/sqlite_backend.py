@@ -86,6 +86,8 @@ class SQLiteBackend(CacheBackend):
         #: how many). Another process held the write lock when they happened;
         #: the next write this process gets through carries them.
         self._unwritten_hits: dict[str, tuple[float, int]] = {}
+        #: The last access time this process wrote (`_access_stamp`).
+        self._last_stamp = 0.0
 
     #: Seconds a write waits for another process's write to finish, per attempt.
     BUSY_TIMEOUT_S = 5.0
@@ -286,6 +288,16 @@ class SQLiteBackend(CacheBackend):
         )
         hits.clear()
 
+    def _access_stamp(self) -> float:
+        """The time to record for an access, later than any this process
+        recorded before. Called under ``self._lock``. On Windows before
+        Python 3.13 the clock moves in 15.6 ms steps, so a hit and the next
+        store could get the same time, and eviction (oldest access first)
+        could drop the entry just used instead of an older one."""
+        now = max(time.time(), self._last_stamp + 1e-6)
+        self._last_stamp = now
+        return now
+
     def get(self, key: str) -> tuple[MetadataDict | None, Any | None]:
         # Wait for any pending write for this key so we never miss it.
         self._writes.wait(key)
@@ -316,7 +328,7 @@ class SQLiteBackend(CacheBackend):
                     logger.debug("Could not drop the unusable entry %s: %s", key, exc)
                 return None, None
 
-            now = time.time()
+            now = self._access_stamp()
             unwritten = self._unwritten_hits.get(key, (now, 0))[1]
             self._note_hit(conn, key, now)
             metadata["last_access"] = now
@@ -421,7 +433,7 @@ class SQLiteBackend(CacheBackend):
                     (key, data, metadata, size_bytes, created_at, last_access, access_count, ttl)
                     VALUES (?, ?, ?, ?, ?, ?, 0, ?)
                 """,
-                    (key, serialized_value, meta_bytes, data_size, created_at, time.time(), ttl),
+                    (key, serialized_value, meta_bytes, data_size, created_at, self._access_stamp(), ttl),
                 )
                 self._unwritten_hits.pop(key, None)
                 self._write_hits(conn)

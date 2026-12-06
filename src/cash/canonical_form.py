@@ -694,6 +694,15 @@ def canonical_bytes(
     except RecursionError:
         # An object left to pickle whole can be deeper than pickle follows.
         raise TooDeepValueError(_too_deep(value)) from None
+    except SystemError as e:
+        # The same, when the C stack runs out inside the pickler's Python
+        # callbacks: 3.14 can lose the RecursionError there and report a
+        # SystemError ("dump ... returned NULL without setting an
+        # exception") instead, seen with a 100,000-node linked list in a
+        # pytest-xdist worker. Either way the call runs uncached.
+        if "without setting an exception" not in str(e):
+            raise
+        raise TooDeepValueError(_too_deep(value)) from None
 
 
 def _held_elsewhere(walked: dict, left: list, outside: Callable[[], dict[int, Any]] | None) -> dict[int, Any]:

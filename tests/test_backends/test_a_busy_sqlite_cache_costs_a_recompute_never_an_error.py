@@ -197,6 +197,23 @@ def test_the_cap_still_evicts_the_least_recently_used(tmp_path):
     backend.shutdown()
 
 
+def test_the_cap_evicts_by_use_order_when_the_clock_stands_still(tmp_path, monkeypatch):
+    """On Windows before Python 3.13 the clock moves in 15.6 ms steps: a hit
+    and the next store in one step must still rank the hit as newer."""
+    import cash.backends.sqlite_backend as module
+
+    class _StillClock:
+        @staticmethod
+        def time():
+            return 1_000_000.0
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    monkeypatch.setattr(module, "time", _StillClock())
+    test_the_cap_still_evicts_the_least_recently_used(tmp_path)
+
+
 JOB = """
 import random, sys, time, warnings
 warnings.simplefilter("ignore")
