@@ -567,7 +567,9 @@ def _first_line(node: ast.stmt) -> int:
     The statement is compiled from that text (`statement_place`), so its
     code, a traceback through it and a warning naming one of its lines
     stand where the cell has them."""
-    decorators = getattr(node, "decorator_list", None)
+    decorators = (
+        node.decorator_list if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else None
+    )
     return decorators[0].lineno if decorators else node.lineno
 
 
