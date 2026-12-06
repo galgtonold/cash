@@ -136,3 +136,40 @@ def test_a_filter_set_in_a_cell_turns_a_warning_into_an_error_after_a_restart(nb
     nb_runner.run_all()
 
     assert "RAISED" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+
+
+#: name -> the statement of CASES spelled another way, making the same setting.
+RESPELLED = {
+    "seterr": "np.seterr(divide='raise', over=None)",
+    "logger-level": "logging.getLogger('zz.cell').setLevel(level=5)",
+    "recursionlimit": "sys.setrecursionlimit(4320 + 1)",
+}
+
+
+@pytest.mark.parametrize("kind", list(RESPELLED))
+def test_the_setting_is_made_when_its_statement_first_ran_with_it_already_made(nb_runner, kind):
+    """The cell's statement respelled runs where the setting is already in
+    force, as the old spelling left it: nothing of the process changes as it
+    runs. It still makes the setting, which a new process does not have, so
+    it is not stored and served on the Run All after a restart."""
+    statement, probe = CASES[kind]
+    cells = [
+        "import cash\n" + PIN + "%cash_on",
+        IMPORTS,
+        statement + "\ndata = list(range(10))",
+        f"total = sum(data)\nprint('MADE', {probe}, total)",
+    ]
+    nb_runner.create_notebook(cells)
+    nb_runner.start_kernel()
+    nb_runner.run_all()
+    assert "MADE True 45" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+    nb_runner.set_cell_source(3, RESPELLED[kind] + "\ndata = list(range(10))")
+    nb_runner.run_all()
+    assert "MADE True 45" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+
+    nb_runner.restart()
+    nb_runner._inject_notebook_path()
+    nb_runner.run_cell(1)
+    nb_runner.run_cell(4)
+
+    assert "MADE True 45" in nb_runner.get_output(4), nb_runner.get_raw_output(4)

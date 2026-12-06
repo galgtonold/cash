@@ -168,9 +168,12 @@ class MutationRouting:
         # directory, itself or in a function it calls (`setup()` doing
         # `os.environ["MODE"] = "b"`): a hit would leave them as they are, and
         # a restart's rebuild runs it again (`ReexecutionPlanner`).
+        # A registry setter (`REGISTRY`) is refused after the run instead
+        # (`StatementProcessor._refuse_process_registries`), which names the
+        # registry it saw changed and warns the second time it changes one.
         run.process_state = process_state_writes(run.code, self.shell.user_ns)
-        if run.process_state:
-            what = " and ".join(_PROCESS_WORDS[kind] for kind in sorted(run.process_state))
+        if run.process_state - {REGISTRY}:
+            what = " and ".join(_PROCESS_WORDS[kind] for kind in sorted(run.process_state - {REGISTRY}))
             _skip(run, f"Changes the {what} (statement re-executes, so the process has it)")
         # A draw inside a loop/branch body. Skip the CACHE without touching
         # ``outputs`` -- the statement must re-execute so the artists actually

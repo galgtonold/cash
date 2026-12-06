@@ -313,11 +313,97 @@ _PROCESS_SETTERS: tuple[tuple[Any, str], ...] = (
 )
 _PROCESS_SPELLINGS = {"os.chdir": CWD, "os.fchdir": CWD, "os.putenv": ENVIRON, "os.unsetenv": ENVIRON}
 
+#: ``module -> functions`` that set a registry the process keeps outside any
+#: variable (`cash.tracking.process_registries`). The run of a statement
+#: sees such a write only when it changes what it finds: one finding the
+#: setting already made (``setLevel(5)`` on a logger at 5, left so by an
+#: earlier spelling of the cell) changes nothing, and was stored, so after
+#: a restart the setting was not made again. Named here, the call is a
+#: write of the process whatever it finds, as ``os.chdir`` is.
+_REGISTRY_FUNCTIONS: dict[str, tuple[str, ...]] = {
+    "atexit": ("register",),
+    "calendar": ("setfirstweekday",),
+    "codecs": ("register",),
+    "copyreg": ("pickle",),
+    "decimal": ("setcontext",),
+    "logging": ("basicConfig", "captureWarnings", "disable"),
+    "numpy": ("seterr", "seterrcall", "set_printoptions"),
+    "signal": ("signal",),
+    "sys": (
+        "addaudithook",
+        "set_int_max_str_digits",
+        "setprofile",
+        "setrecursionlimit",
+        "setswitchinterval",
+        "settrace",
+    ),
+    "threading": ("setprofile", "settrace"),
+    "time": ("tzset",),
+    "warnings": ("filterwarnings", "resetwarnings", "simplefilter"),
+}
+_REGISTRY_SPELLINGS = frozenset(
+    f"{alias}.{name}"
+    for module, names in _REGISTRY_FUNCTIONS.items()
+    for alias in ((module, "np") if module == "numpy" else (module,))
+    for name in names
+)
+#: The methods of ``logging.Logger`` that set its level, handlers or filters.
+_LOGGER_SETTERS = frozenset({"setLevel", "addHandler", "removeHandler", "addFilter", "removeFilter"})
+#: Blocks that put back, as they end, the registry set in them.
+_RESTORING_BLOCKS = (("warnings", "catch_warnings"), ("numpy", "errstate"), ("numpy", "printoptions"))
+
+
+def _registry_function(callee: Any) -> bool:
+    """Whether *callee* is one of `_REGISTRY_FUNCTIONS`, of a module loaded."""
+    name = attribute_or(callee, "__name__", None)
+    if not isinstance(name, str):
+        return False
+    for module_name, names in _REGISTRY_FUNCTIONS.items():
+        if name in names:
+            module = loaded_module(module_name)
+            if module is not None and vars(module).get(name) is callee:
+                return True
+    return False
+
+
+def _sets_a_logger(func: ast.Attribute, callee: Any, receiver: Any, namespace: Mapping[str, Any]) -> bool:
+    """Whether calling *func* sets a logger's level, handlers or filters:
+    ``log.setLevel(5)`` on a logger the namespace holds, or
+    ``logging.getLogger("app").setLevel(5)``."""
+    if func.attr not in _LOGGER_SETTERS:
+        return False
+    logging = loaded_module("logging")
+    if logging is None:
+        return False
+    if callee is not None:
+        return isinstance(receiver, logging.Logger) and attribute_or(logging.Logger, func.attr, None) is callee
+    made = func.value
+    return isinstance(made, ast.Call) and _static_value(made.func, namespace)[0] is logging.getLogger
+
+
+def _restores_the_registry(node: ast.With | ast.AsyncWith, namespace: Mapping[str, Any]) -> bool:
+    """Whether *node* is a block that puts back the setting made in it
+    (``with warnings.catch_warnings(): warnings.simplefilter("ignore")``)."""
+    for item in node.items:
+        made = item.context_expr
+        if not isinstance(made, ast.Call):
+            continue
+        value = _static_value(made.func, namespace)[0]
+        for module_name, name in _RESTORING_BLOCKS:
+            module = loaded_module(module_name)
+            if value is not None and module is not None and vars(module).get(name) is value:
+                return True
+            if value is None and dotted_name(made.func) in {f"{module_name}.{name}", f"np.{name}"}:
+                return True
+    return False
+
 
 def process_state_writes(code: str, namespace: Mapping[str, Any] | None) -> frozenset[str]:
     """What of the process *code* changes: `ENVIRON` for ``os.environ["K"] =
     v``, ``del os.environ["K"]``, ``os.environ.update(...)``, ``os.putenv``;
-    `CWD` for ``os.chdir(d)``. Written in it, or in a function it calls: a
+    `CWD` for ``os.chdir(d)``; `REGISTRY` for a call that sets a registry
+    the process keeps (`_REGISTRY_FUNCTIONS`, a logger's `_LOGGER_SETTERS`)
+    outside a block that puts it back. Written in it, or in a function it calls: a
     notebook function is followed into its body (``setup()`` doing
     ``os.environ["MODE"] = "b"``), and so is the user's module function and
     the helpers it calls (``mylib.go(d)`` doing ``os.chdir(d)``), as for the
@@ -345,16 +431,30 @@ def _is_environ(expr: ast.expr, namespace: Mapping[str, Any]) -> bool:
     return dotted_name(expr) in ENVIRON_NAMES
 
 
-def _process_call(func: ast.expr, callee: Any, namespace: Mapping[str, Any]) -> str | None:
-    """`ENVIRON` or `CWD` when calling *func* (resolved to *callee*) changes
-    that of the process."""
+def _process_call(
+    func: ast.expr, callee: Any, namespace: Mapping[str, Any], receiver: Any = None, restored: bool = False
+) -> str | None:
+    """`ENVIRON`, `CWD` or `REGISTRY` when calling *func* (resolved to
+    *callee*, a method of *receiver*) changes that of the process. *restored*
+    when the call is in a block that puts the registries back
+    (`_restores_the_registry`)."""
     if callee is not None:
         for setter, kind in _PROCESS_SETTERS:
             if setter is not None and callee is setter:
                 return kind
     if isinstance(func, ast.Attribute) and func.attr in _ENVIRON_SETTING_METHODS and _is_environ(func.value, namespace):
         return ENVIRON
-    return _PROCESS_SPELLINGS.get(dotted_name(func) or "") if callee is None else None
+    if not restored:
+        if callee is not None and _registry_function(callee):
+            return REGISTRY
+        if isinstance(func, ast.Attribute) and _sets_a_logger(func, callee, receiver, namespace):
+            return REGISTRY
+    if callee is not None:
+        return None
+    spelled = dotted_name(func) or ""
+    if not restored and spelled in _REGISTRY_SPELLINGS:
+        return REGISTRY
+    return _PROCESS_SPELLINGS.get(spelled)
 
 
 def _state_writes(
@@ -440,7 +540,7 @@ def _state_writes(
         receiver when the method's name says it changes it."""
         callee, kind, receiver = _resolve_call(func, namespace)
         if process is not None:
-            changed = _process_call(func, callee, namespace)
+            changed = _process_call(func, callee, namespace, receiver, node is not None and id(node) in restored)
             if changed is not None:
                 process.add(changed)
         users = followed_into(callee, kind, receiver)
@@ -516,9 +616,17 @@ def _state_writes(
         for value in values:
             followed_into(*_as_handed_callee(value))
 
+    #: The ids of the calls in a block that puts the registries back.
+    restored: set[int] = set()
     pending = list(statements)
     while pending:
         node = pending.pop()
+        if (
+            process is not None
+            and isinstance(node, (ast.With, ast.AsyncWith))
+            and _restores_the_registry(node, namespace)
+        ):
+            restored.update(id(sub) for part in node.body for sub in walk_tree(part) if isinstance(sub, ast.Call))
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             # A bare decorator (``@mylib.register``) is a call of what it
             # names, made when the definition runs.

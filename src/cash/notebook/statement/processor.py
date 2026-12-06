@@ -2164,6 +2164,8 @@ class StatementProcessor:
         Nor, after that, a run that finds it already as the statement sets
         it (``setLevel(10)`` on a level that is 10): it still writes it,
         which a served entry would not, and a new process finds it unset.
+        The same for a first run that finds it so, when the statement calls
+        a setter cash names (`callee_reach.process_state_writes`).
         Said the second time the statement changes one, once for each
         statement and registry: a library's setup made once a process on
         first use (tqdm's monitor thread and its ``atexit`` callback, on
@@ -2173,6 +2175,10 @@ class StatementProcessor:
         found = process_registries.changed(before)
         if not found:
             what = self._registry_writers.get(run.code)
+            if what is None and REGISTRY in run.process_state:
+                # It calls a setter (`callee_reach.process_state_writes`)
+                # and found the setting already made: a new process has not.
+                what = PROCESS_REGISTRY_REASON.format(registries="a setting the process keeps, already as it sets it")
             if what is not None:
                 run.process_state = run.process_state | {REGISTRY}
                 if not run.skip_cache:

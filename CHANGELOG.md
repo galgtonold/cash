@@ -293,6 +293,14 @@ the end.
   `IMPURE-SIDE-EFFECTS`, `IMPURE-SCOPE-MUTATION` and tracebacks named the
   line below the real one, and `IMPURE-SCOPE-MUTATION` named an internal
   file (`/<cash-f614df8c5d31>`). They now name the cell's line, in `<cash>`.
+- **A process setting already in force when its cell first ran was not made
+  after a restart.** `logging.getLogger("app").setLevel(5)` or
+  `sys.setrecursionlimit(4321)`, run where the setting was already made (by
+  the cell's earlier spelling), changed nothing cash could see, so it was
+  stored like any statement: after a restart a cell below run alone rebuilt
+  the data and not the setting. A call that sets a logger, the warnings
+  filters, `np.seterr`, an interpreter limit or the like is now a write of
+  the process by its call, run again on every run and after a restart.
 
 ### Upgrading
 
