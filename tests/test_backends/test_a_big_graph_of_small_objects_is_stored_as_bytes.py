@@ -201,9 +201,10 @@ def test_a_miss_stores_it_in_a_few_times_its_pickle(tmp_path, trie_module):
     # it holds (about 1 together). Without the extension the renaming of
     # attribute names is a Python call per node. The same CPU-time ratio on
     # CI's runners: 2.4 to 2.6 on Linux, 3.0 on Windows (its thread clock
-    # ticks in 1/64 s), 3.3 on macOS: 4.0 holds them all and still catches
-    # the per-node store that took over 10.
-    bound = 4.0 if getattr(_native.kernels, "reduce_apart", None) is not None else 5.0
+    # ticks in 1/64 s), 3.3 on macOS, once 4.4 there (its stores all over
+    # 1.6 s, its pickles 0.38 to 0.67 s): 5.0 holds them all and still
+    # catches the per-node store that took over 10.
+    bound = 5.0 if getattr(_native.kernels, "reduce_apart", None) is not None else 6.0
     stores, pickles = [], []
     for n in range(len(words), len(words) - 6, -1):
         body.clear()

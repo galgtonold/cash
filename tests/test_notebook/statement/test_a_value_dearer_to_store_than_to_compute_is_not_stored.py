@@ -168,7 +168,7 @@ def test_a_store_a_hit_pays_back_is_kept(cash_magics, on_disk, priced_at, comput
     first, again = _twice(cash_magics, BUILD)
 
     assert not first.get("skipped_reason"), first
-    assert again["status"] == CacheStatus.RESTORED
+    assert again["status"] == CacheStatus.RESTORED, (first, again)
 
 
 #: The first pass sleeps, so the loop clears the floors that leave a quick
