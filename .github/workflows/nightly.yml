@@ -82,8 +82,9 @@ jobs:
   # The unit suite on Windows with the oldest Python cash supports, which a
   # push to the merge branch leaves out (ci.yml runs Windows on the newest
   # only). Run on that branch, where the next change to main is, so a
-  # failure there shows the morning after. Four shards, as ci.yml's Windows
-  # run on the newest Python has.
+  # failure there shows the morning after; a run started by hand tests the
+  # branch it was started on. Four shards, as ci.yml's Windows run on the
+  # newest Python has.
   windows-oldest:
     name: Windows 3.12 unit shard ${{ matrix.shard }}
     runs-on: windows-latest
@@ -100,6 +101,7 @@ jobs:
 
       # The merge branch: claude/batch and the highest number.
       - name: Check out the merge branch
+        if: github.event_name == 'schedule'
         shell: bash
         run: |
           branch=$(git ls-remote --heads origin 'refs/heads/claude/batch*' \
