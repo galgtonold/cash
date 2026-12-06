@@ -72,6 +72,7 @@ from typing import Any
 from .._user_attrs import plain_getattr
 from ..analysis.bytecode import DEREF_WRITES, GLOBAL_WRITES, instructions
 from ..analysis.mutations import MUTATING_METHODS
+from ..diagnostics import shown_filename
 from ..effect_observer import code_waivers, line_waived
 from ..install_paths import is_user_code_file
 from ..loaded_code import loaded_code_matches_disk
@@ -298,7 +299,7 @@ def _scan(code: types.CodeType) -> _Scan:
                 continue
             if _waived(scope, code, kind, ins.argval, line):
                 continue
-            what = f"{kind} {ins.argval} (line {line} of {scope.co_filename})"
+            what = f"{kind} {ins.argval} (line {line} of {shown_filename(scope.co_filename)})"
             if kind == "global" and scope is code:
                 if gates is None:
                     gates = lazy_gates(code) or {}
@@ -520,7 +521,7 @@ def _inplace_of(code: types.CodeType) -> tuple[tuple[tuple[str, str, str], ...],
                 reads.add((kind, name))
             if changes and not _waived(scope, code, kind, name, line):
                 what = "global" if kind == "global" else "captured variable"
-                writes.append((kind, name, f"{what} {name} (line {line} of {scope.co_filename})"))
+                writes.append((kind, name, f"{what} {name} (line {line} of {shown_filename(scope.co_filename)})"))
     return tuple(dict.fromkeys(writes)), frozenset(reads)
 
 

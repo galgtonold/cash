@@ -37,6 +37,14 @@ from .loaded_modules import loaded_module
 #: warnings name it.
 CELL_LOCATION = "<cash>"
 
+
+def shown_filename(filename: str) -> str:
+    """*filename*, a ``co_filename``, as a warning names it: `CELL_LOCATION`
+    for a statement cash compiled in a notebook cell, whose own name
+    (``/<cash-1a2b>``) the reader sees nowhere else; any other unchanged."""
+    return CELL_LOCATION if filename.startswith(CELL_NAME_PREFIX) else filename
+
+
 # /en/latest/, not /en/stable/: the stable build is only rebuilt at a release,
 # so a warning code documented since then would link to a missing anchor.
 _DOCS_BASE = "https://cash-lib.readthedocs.io/en/latest/warnings/"

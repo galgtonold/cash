@@ -284,6 +284,10 @@ the end.
 - **Notebook display.** A cell's open figures were drawn before its value
   was shown (`plt.ylabel` showed a drawn position), and a warning quoted one
   statement instead of its whole line.
+- **Notebook line numbers were one too high for a decorated function.**
+  `IMPURE-SIDE-EFFECTS`, `IMPURE-SCOPE-MUTATION` and tracebacks named the
+  line below the real one, and `IMPURE-SCOPE-MUTATION` named an internal
+  file (`/<cash-f614df8c5d31>`). They now name the cell's line, in `<cash>`.
 
 ### Upgrading
 

@@ -561,6 +561,16 @@ def _served_texts(
     return texts
 
 
+def _first_line(node: ast.stmt) -> int:
+    """The cell line *node*'s text starts on: its first decorator's for a
+    decorated ``def`` or ``class``, whose ``lineno`` is the ``def`` line.
+    The statement is compiled from that text (`statement_place`), so its
+    code, a traceback through it and a warning naming one of its lines
+    stand where the cell has them."""
+    decorators = getattr(node, "decorator_list", None)
+    return decorators[0].lineno if decorators else node.lineno
+
+
 def _statement_code(source: str, node: ast.stmt) -> str | None:
     """The keyed text of *node*, a statement of the cell *source*."""
     texts = statement_texts(source, node)
@@ -1440,7 +1450,7 @@ class CellExecutor:
                         is_last=is_last,
                         written_later=written_later[i],
                         buffered=buffered_result_outputs,
-                        first_line=node.lineno,
+                        first_line=_first_line(node),
                         follows_statement=after_statement and i not in jump_runs,
                     )
                 try:
@@ -1485,7 +1495,7 @@ class CellExecutor:
                             is_last=False,
                             written_later=frozenset(),
                             buffered=[],
-                            first_line=tree.body[k].lineno,
+                            first_line=_first_line(tree.body[k]),
                         )
                     raise
                 badge_render_time += render_time

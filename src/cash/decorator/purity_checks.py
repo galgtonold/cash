@@ -49,7 +49,7 @@ from ..analysis.purity_report import (
     describe_untrackable,
 )
 from ..analysis.purity_visitor import ARGUMENT_MUTATION_NOT_STORED
-from ..diagnostics import list_gist
+from ..diagnostics import list_gist, shown_filename
 from ..effect_observer import EffectObserver, observed_label
 from ..effects import EffectKind
 from ..exceptions import (
@@ -935,7 +935,7 @@ def describe_scope_use(reader: Any, name: str, cached: Any) -> str:
     if len(text) > 80:
         text = text[:77] + "..."
     inside = "" if reader is cached else f" in {func_key(reader)}"
-    return f" -- through `{text}`{inside} ({filename}:{lineno})"
+    return f" -- through `{text}`{inside} ({shown_filename(filename)}:{lineno})"
 
 
 #: Past this, the per-argument hashes that NAME a changed argument are no
