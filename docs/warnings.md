@@ -1621,7 +1621,7 @@ code](#silencing-one-code).
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashImpurityWarning</span>
 
-<!-- claim: cash/decorator/frozen.py:FrozenResults.audit @b021d0b5, cash/backends/memory_backend.py:InMemoryBackend._frozen_hit @8f3c79dc -->
+<!-- claim: cash/decorator/frozen.py:FrozenResults.audit @b021d0b5, cash/backends/memory_backend.py:InMemoryBackend._frozen_hit @689abacc -->
 **What happened.** A function marked `@cash.cache(frozen=True)` promised its
 result is not modified, and a later check found one of its results modified.
 
@@ -1635,8 +1635,10 @@ hashing it). For anything else checks run at the 8th use and every 64th after
 that, or every use under `CASH_DEBUG=1`
 ([which results](decorator.md#frozen-and-large-arguments)). A hit of the
 frozen function checks the object it handed out before, whenever it would
-hand it back again: once changed, that object is not handed out again, and
-the hit gets a new copy of the stored result.
+hand it back again and cash can watch it: once changed, that object is not
+handed out again, and the hit gets a new copy of the stored result. One cash
+cannot watch (a list or tuple returned as the result, a small value) is
+handed back unchecked.
 
 **What to do.** Find what modifies it (often `model.fit(...)`), then either
 remove `frozen=True` or modify a copy.

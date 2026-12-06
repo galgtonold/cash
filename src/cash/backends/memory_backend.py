@@ -1737,9 +1737,10 @@ class InMemoryBackend(CacheBackend):
 
     def _frozen_hit(self, key: str) -> tuple[MetadataDict, Any] | None:
         """A hit of a ``frozen=True`` entry: the object the last hit handed
-        out, while it is proved unchanged (`frozen_handback.check`); None
-        when the hit reads a new copy. A kept object seen changed is let
-        go, and KEY-FROZEN-MUTATED said once for the entry."""
+        out, while it is proved unchanged (`frozen_handback.check`) or
+        nothing can watch it (kept on the promise alone); None when the hit
+        reads a new copy. A kept object seen changed is let go, and
+        KEY-FROZEN-MUTATED said once for the entry."""
         changed = None
         with self._lock:
             kept = self._frozen.get(key)
@@ -1750,7 +1751,7 @@ class InMemoryBackend(CacheBackend):
                 self._release_frozen(key)
                 return None
             verdict = frozen_handback.check(kept)
-            if verdict == frozen_handback.SAME:
+            if verdict == frozen_handback.SAME or verdict == frozen_handback.UNWATCHED:
                 metadata = entry[0]
                 metadata["last_access"] = time.time()
                 metadata["access_count"] = metadata.get("access_count", 0) + 1
@@ -1770,12 +1771,13 @@ class InMemoryBackend(CacheBackend):
         """Hand out ``holder[0]``, a copy just read out of *stored*, the
         value of *key*'s ``frozen=True`` entry, and keep it for the hits
         after (`frozen_handback.keep`) while the entry is still *stored*.
-        *holder* holds the only reference to it."""
+        *holder* holds the only reference to it. One nothing can watch
+        counts as the entry's stored size towards `_trim_frozen`'s cap."""
         with self._lock:
             entry = self._store.get(key)
             if entry is None or entry[1] is not stored:
                 return holder[0]
-            kept = frozen_handback.keep(holder[0])
+            kept = frozen_handback.keep(holder[0], int(entry[0].get("size") or 0))
             if kept is None:
                 return holder[0]
             self._release_frozen(key)

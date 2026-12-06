@@ -47,10 +47,12 @@ the end.
 
 - **`frozen=True` hits hand back the same object.** As `functools.lru_cache`
   does, every hit of a stored entry now returns the object the last hit
-  handed out, instead of a new copy each time. That object is checked
-  unchanged before each hit (NumPy arrays are handed out read-only); one
-  that was changed is never handed out again, `KEY-FROZEN-MUTATED` names
-  the caller once, and the next hit reads a fresh copy. A frozen result
+  handed out, instead of a new copy each time, lists and small values
+  included. Where cash can watch it, that object is checked unchanged
+  before each hit (NumPy arrays are handed out read-only); one that was
+  changed is never handed out again, `KEY-FROZEN-MUTATED` names the caller
+  once, and the next hit reads a fresh copy. One it cannot watch (a list
+  or tuple, a small value) is handed back unchecked. A frozen result
   passed into another cached call is now checked unchanged at every use,
   not every 64th. A big result held elsewhere that hits keep copying gets
   the new `CACHE-HIT-COPIES-HELD` hint to try `frozen=True`.

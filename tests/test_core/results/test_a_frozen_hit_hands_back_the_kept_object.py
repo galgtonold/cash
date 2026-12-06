@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from cash import value_watch
+from cash import Cash, value_watch
 from tests._scripts import run_python
 
 cow = pytest.mark.skipif(
@@ -245,3 +245,87 @@ def test_hits_from_many_threads_hand_back_one_unchanged_object(cash_instance, ki
         got = list(pool.map(lambda _i: produce(), range(40)))
     assert all(g is kept for g in got), "a hit from another thread copied the kept object"
     assert same(kind, kept, make())
+
+
+def make_list():
+    return [str(i) for i in range(20_000)]
+
+
+def make_tuple():
+    return tuple(f"w{i}" for i in range(20_000))
+
+
+def make_small_list():
+    return [1, 2, 3]
+
+
+# Values the watchers cannot follow as a hit reads them: a list or tuple is
+# watched only while a name holds it, and a copy just read has none yet;
+# a small value is under the watchers' floor.
+UNWATCHABLE = [
+    pytest.param(make_list, id="list"),
+    pytest.param(make_small_list, id="small-list"),
+]
+
+
+@pytest.mark.parametrize("make", UNWATCHABLE)
+def test_a_result_nothing_can_watch_is_handed_back_on_the_promise_alone(cash_instance, make):
+    @cash_instance.cache(frozen=True)
+    def produce():
+        return make()
+
+    held = [produce()]  # the miss
+    held += [produce() for _ in range(5)]
+    hits = held[1:]
+    assert len({id(h) for h in hits}) == 1, "a frozen hit copied a result nothing could watch"
+    assert hits[0] == make()
+    assert produce.cache_info()["hits"] == 5
+
+
+@pytest.mark.parametrize("make", [make_list, make_tuple, make_dict], ids=["list", "tuple", "dict"])
+def test_the_first_hit_from_disk_is_the_object_every_later_hit_hands_back(tmp_path, make):
+    cache_dir = str(tmp_path / ".cash")
+    writer = Cash(cache_dir=cache_dir, register_magic=False)
+    writer.cache(frozen=True)(make)()
+    writer.backend.list_entries()  # waits for the disk write
+
+    # A second Cash over the same folder: its RAM tier is empty, as a new
+    # process's is, so its first call is a hit read from disk.
+    reader = Cash(cache_dir=cache_dir, register_magic=False)
+    produce = reader.cache(frozen=True)(make)
+    hits = [produce() for _ in range(4)]
+    assert produce.cache_info()["hits"] == 4
+    assert len({id(h) for h in hits}) == 1, "a later hit copied the object the first hit handed out"
+    assert hits[0] == make()
+
+
+def test_an_object_nothing_can_watch_is_handed_back_even_changed(cash_instance):
+    # What frozen=True leaves to the caller: a change nothing can watch is
+    # not seen, and the changed object is what the hits hand back.
+    @cash_instance.cache(frozen=True)
+    def produce():
+        return make_list()
+
+    produce()
+    first = produce()
+    first.append("changed")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        again = produce()
+    assert again is first
+    assert mutated_warnings(seen) == []
+
+
+def test_the_objects_kept_on_the_promise_alone_are_capped_in_number(cash_instance):
+    from cash.backends import memory_backend
+
+    @cash_instance.cache(frozen=True)
+    def produce(i):
+        return [i, "a", "b"]
+
+    count = memory_backend._MAX_FROZEN + 1
+    first = [produce(i) for i in range(count)]  # misses
+    hits = [produce(i) for i in range(count)]  # each kept; the first let go
+    assert all(a is b for a, b in zip((produce(i) for i in range(1, count)), hits[1:])), "a kept object was copied"
+    assert produce(0) is not hits[0], "more objects were kept than the tier's cap"
+    assert produce(0) == first[0]

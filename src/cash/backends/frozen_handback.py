@@ -22,10 +22,16 @@ is asked for (`check`):
   dicts, lists, sets, instances of plain classes and their slots, over
   atoms, of at least the watchers' floor (64 KiB).
 
-A value none of these covers is copied on every hit, as before. A kept
-object found changed is let go: KEY-FROZEN-MUTATED names its producer
+A value none of these can watch -- a list, tuple or set no name holds
+yet (as every copy just read is), a value under the watchers' floor, an
+array of objects, a pandas frame without copy-on-write, any value without
+the C extension -- is kept all the same and handed back on the promise
+alone (`UNWATCHED`): nothing can tell whether it changed. A kept object
+seen changed is let go: KEY-FROZEN-MUTATED names its producer
 (`warn_changed`), the next hit reads a new copy out of the stored entry,
 and the changed object is keyed by its content from then on (`on_changed`).
+One whose watch was lost (`UNKNOWN`: dropped for room, or armed anew by
+someone who may have seen it changed) is let go too, without a warning.
 
 The same proofs hold a frozen result to its promise when it is passed on
 as an argument (`prove`, `verdict`; `decorator.frozen.FrozenResults.audit`):
@@ -56,6 +62,7 @@ __all__ = [
     "SMALL",
     "UNANCHORED",
     "UNKNOWN",
+    "UNWATCHED",
     "Kept",
     "check",
     "declare",
@@ -70,10 +77,12 @@ __all__ = [
     "verdict",
 ]
 
-#: `check`'s verdicts: proved unchanged; seen changed; no longer provable.
+#: `check`'s verdicts: proved unchanged; seen changed; no longer provable;
+#: never watched, so handed back on the promise alone.
 SAME = "same"
 CHANGED = "changed"
 UNKNOWN = "unknown"
+UNWATCHED = "unwatched"
 
 #: What `prove` answers for a value the watchers would follow, but not now:
 #: under their floor, or not yet held by a name they anchor it to.
@@ -256,24 +265,31 @@ def _np() -> Any:
     return sys.modules["numpy"]
 
 
-def keep(value: Any) -> Kept | None:
+#: The proof of a kept object nothing watches (`UNWATCHED`): there is none.
+_UNWATCHED = object()
+
+
+def keep(value: Any, size: int = 0) -> Kept | None:
     """A `Kept` for *value*, a copy a hit just read out of a frozen entry
-    and holds alone, or None when nothing can prove it unchanged later.
-    Hand out ``kept.value``: for an array, a read-only view of *value*."""
+    and holds alone: proved unchanged later where something can watch it,
+    else kept on the promise alone (`UNWATCHED`), counted as *size* bytes.
+    None when keeping it failed. Hand out ``kept.value``: for an array, a
+    read-only view of *value*."""
     kind = type(value)
     module = getattr(kind, "__module__", "") or ""
     try:
         if module.startswith("numpy") and kind is _np().ndarray:
-            return _keep_array(value)
-        if module.startswith("pandas") and kind.__name__ in ("DataFrame", "Series"):
-            return _keep_frame(value)
-        found = handed_copies.watch(value)
-    except Exception:  # noqa: BLE001 - not provable: copied as before
+            kept = _keep_array(value)
+        elif module.startswith("pandas") and kind.__name__ in ("DataFrame", "Series"):
+            kept = _keep_frame(value)
+        else:
+            found = handed_copies.watch(value)
+            kept = None
+            if type(found) is tuple:
+                kept = Kept(value, _WatchProof(found[0], value_watch.KIND_HANDED), found[1])
+    except Exception:  # noqa: BLE001 - not kept: copied as before
         return None
-    if type(found) is not tuple:
-        return None
-    token, content = found
-    return Kept(value, _WatchProof(token, value_watch.KIND_HANDED), content)
+    return kept if kept is not None else Kept(value, _UNWATCHED, size)
 
 
 def prove(value: Any) -> object | str | None:
@@ -307,7 +323,10 @@ def prove(value: Any) -> object | str | None:
 
 def check(kept: Kept) -> str:
     """Is *kept*'s object unchanged since it was kept? `SAME`, `CHANGED`
-    (seen changed), or `UNKNOWN` (no longer provable either way)."""
+    (seen changed), `UNKNOWN` (no longer provable either way), or
+    `UNWATCHED` (never watched: handed back on the promise alone)."""
+    if kept.proof is _UNWATCHED:
+        return UNWATCHED
     return verdict(kept.value, kept.proof)
 
 

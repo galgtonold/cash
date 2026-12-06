@@ -1000,7 +1000,7 @@ result computed for the old content. Modify a copy (`df = df.copy()`).
 The full hashes those checks take are timed as `key.frozen_audit` under
 `CASH_PHASE_TIMES=1`.
 
-<!-- claim: cash/backends/frozen_handback.py:keep @45ca5494, cash/backends/frozen_handback.py:check @6c771d38, cash/backends/memory_backend.py:InMemoryBackend._frozen_hit @8f3c79dc -->
+<!-- claim: cash/backends/frozen_handback.py:keep @0cabb25f, cash/backends/frozen_handback.py:check @6d50a55f, cash/backends/memory_backend.py:InMemoryBackend._frozen_hit @689abacc -->
 **A hit hands back the same object.** Without `frozen=`, a hit hands back a
 new copy of the stored result whenever anything outside still holds the last
 one, so a library that keeps what it is given (a tokenizer keeping each
@@ -1008,21 +1008,27 @@ dictionary trie by its id) makes every hit copy it again. With
 `frozen=True`, a hit hands back the object the last hit returned, whoever
 else holds it, as `functools.lru_cache` does: the first hit in a process
 reads the result out of the cache, and every later one hands back that
-object. Only while cash can prove it unchanged since:
+object. Where cash can, it also checks that the object is unchanged since:
 
-| The result | Proved unchanged by |
+| The result | Checked unchanged by |
 |---|---|
 | A numpy array (not of objects) | it is handed out read-only, over a read-only base, so `a.flags.writeable = True` raises; its shape, dtype and strides are checked |
 | A pandas frame or series (copy-on-write pandas) | cash keeps a reference to its blocks, so any write through pandas copies a block first; its blocks, index, columns, their names and `attrs` are checked to be the same objects. Object columns must hold only strings and numbers |
-| Dicts, lists, sets and instances of plain classes, of 64 KiB or more | the C extension's watchers, as for any [watched argument](how-it-works/cache-keys-and-lineage.md#hashing-values) |
-| Anything else (a small value, a value holding an array inside a dict, a class with its own pickled state) | nothing: each hit gets a new copy, as without `frozen=` |
+| Dicts, sets and instances of plain classes, of 64 KiB or more | the C extension's watchers, as for any [watched argument](how-it-works/cache-keys-and-lineage.md#hashing-values) |
+| Anything else (a list or tuple returned as the result, which the watchers follow only while a name holds it and a hit's copy has none yet; a small value; a value holding an array inside a dict; a class with its own pickled state; an array of objects; a pandas frame without copy-on-write; any value without the C extension) | nothing: it is handed back all the same, on your promise alone, and a change to it is not seen |
 
-If the object was changed after all, it is never handed out again:
+If a checked object was changed after all, it is never handed out again:
 [`KEY-FROZEN-MUTATED`](warnings.md#key-frozen-mutated) names the producer
 once, the changed object is keyed by its content from then on, and the next
 hit reads a new copy out of the stored entry, which it hands back from then
-on. The first call, the one that runs the function, returns the object it
-built; the hits hand back a copy of their own (an array a read-only view).
+on. An unchecked object changed is handed back changed, as
+`functools.lru_cache` would. The memory tier keeps the objects of at most
+64 frozen entries, of at most a quarter of its byte cap
+(256 MiB without one) together; a hit of an entry whose object was let go
+reads a new copy and keeps that. The first call, the one that runs the
+function, returns the object it built; the hits hand back a copy of their
+own (an array a read-only view), read out of the stored result as a hit in
+a new process reads it.
 
 When a function's hits keep copying a result other code holds,
 [`CACHE-HIT-COPIES-HELD`](warnings.md#cache-hit-copies-held) suggests

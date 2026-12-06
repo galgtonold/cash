@@ -75,12 +75,7 @@ def test_the_first_hit_from_disk_keeps_the_bytes_read(tmp_path, walks, make):
     ((key, (metadata, kept)),) = ram._store.items()
     assert type(kept) is memory_backend._Pickled, "not kept as the bytes read"
     assert metadata["size"] == kept.nbytes
-    if value_watch.WATCHING:
-        # Proving a plain object unchanged takes the C watchers; without
-        # them the next hit unpickles a copy of its own.
-        assert produce() is first, "the next hit did not hand back the kept object"
-    else:
-        assert produce() == first
+    assert produce() is first, "the next hit did not hand back the kept object"
 
 
 def test_a_changed_kept_result_is_read_again_out_of_the_bytes(tmp_path):
@@ -92,8 +87,11 @@ def test_a_changed_kept_result_is_read_again_out_of_the_bytes(tmp_path):
     reader = Cash(cache_dir=cache_dir, register_magic=False)
     produce = reader.cache(frozen=True)(table)
     first = produce()
-    if produce() is not first:
-        pytest.skip("the kept object is proved unchanged by the C extension's watchers")
+    if not value_watch.WATCHING:
+        pytest.skip(
+            "a change is seen by the C extension's watchers; without them the kept object is handed back as it is"
+        )
+    assert produce() is first
     first["k1"].append("changed")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

@@ -645,9 +645,10 @@ it go, not at the moment you drop your last reference as in plain Python.
 Classes with `__del__` are never kept this way.
 
 A [`frozen=True`](decorator.md#frozen-and-large-arguments) function's hit
-hands back the object an earlier hit returned even while you still hold it,
-as long as cash can prove it unchanged; cash keeps it until it evicts the
-entry or the object changes.
+hands back the object an earlier hit returned even while you still hold it;
+cash keeps it until it evicts the entry, lets it go for room, or sees it
+changed (only where it can check it: a list, a tuple or a small value is
+handed back unchecked).
 
 ## Related
 
