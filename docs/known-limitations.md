@@ -479,7 +479,7 @@ function a function that calls what it is given (`map(lambda f: f(3), fns)`,
 
 ### Setting state on one of your modules
 
-<!-- claim: cash/notebook/statement/mutation_routing.py:MutationRouting.route @6491bb06, cash/notebook/callee_reach.py:module_state_writes @dc5f24be, cash/notebook/call_unit.py:_rebound_unwatched @2d452d22 -->
+<!-- claim: cash/notebook/statement/mutation_routing.py:MutationRouting.route @6e1d1630, cash/notebook/callee_reach.py:module_state_writes @dc5f24be, cash/notebook/call_unit.py:_rebound_unwatched @2d452d22 -->
 A statement that sets state on one of your modules runs every time, so that
 after a restart, or an edit of the module's file, the module holds what a
 top-to-bottom run leaves in it. That covers `mylib.K = slow()`,
@@ -540,16 +540,19 @@ top-to-bottom run: the setting runs again over the outside value.
 
 ### A process setting two statements write
 
-<!-- claim: cash/notebook/statement/processor.py:StatementProcessor._refuse_process_registries @69800c34 -->
+<!-- claim: cash/notebook/statement/processor.py:StatementProcessor._refuse_process_registries @b6065ef9 -->
 A statement that changes a setting the process keeps outside any variable
 (`logging.getLogger("lib").setLevel(10)`, `atexit.register(save)`,
 `np.seterr(...)`) runs every time: cash compares those settings before and
-after it. But a statement that writes a setting another statement already
-made finds nothing changed, and is stored. With both in the notebook a run
-from the top makes the setting either way; delete the first statement (or,
-after a restart, run only from the second) and the second is served from the
-cache, so the setting is never made. **Fix:** make each setting in one
-statement, or put `# @cash:no-cache` on the second.
+after it, and a call to a setter it knows (a logger's `setLevel`,
+`np.seterr`, `sys.setrecursionlimit`, `warnings.simplefilter`, ...) counts
+even when the setting was already made. A write cash does not know as a
+setter, made where another statement already made the same setting, finds
+nothing changed and is stored. With both in the notebook a run from the top
+makes the setting either way; delete the first statement (or, after a
+restart, run only from the second) and the second is served from the cache,
+so the setting is never made. **Fix:** make each setting in one statement,
+or put `# @cash:no-cache` on the second.
 
 ### Re-running a cell above an in-place change
 
