@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.16.0] - unreleased-date
+## [0.16.0] - 2026-12-06
 
 This release closes many gaps where a cached call or notebook statement
 served a stale answer: functions that change a global they read, library
@@ -253,7 +253,12 @@ the end.
   to pickle once cash was imported; a deeply nested statement (a sum of 400
   terms) raised `RecursionError`; scipy's f2py types and Cython 3.3 functions
   raised inside cash; on Python 3.14 an annotation imported under
-  `TYPE_CHECKING` raised `NameError` at decoration.
+  `TYPE_CHECKING` raised `NameError` at decoration, and a value nested too
+  deep could raise `SystemError` instead of `TooDeepValueError`.
+- **The SQLite size cap could evict an entry in use.** On Windows before
+  Python 3.13 the clock moves in 15.6 ms steps, so a hit and the next store
+  could share a time and the cap evicted the entry just used. Hits are now
+  ordered by use, whatever the clock.
 - **Another thread's work was blamed on a call.** A heartbeat or server
   thread changing the environment, a logger or a random stream made a
   function run uncached for good or be marked as drawing random numbers.
