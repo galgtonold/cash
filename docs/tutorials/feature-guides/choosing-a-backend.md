@@ -118,7 +118,7 @@ backend it does not rank entries by what they save per byte, gives no notice
 when its cap evicts an entry, and a running process does not notice `cash
 clear` emptying the database under it.
 
-<!-- claim: cash/backends/sqlite_backend.py:SQLiteBackend._note_hit @b4d67d4e, cash/backends/sqlite_backend.py:SQLiteBackend._do_set_sync @44a7225a, cash/backends/sqlite_backend.py:SQLiteBackend.BUSY_TIMEOUT_S == 5.0 -->
+<!-- claim: cash/backends/sqlite_backend.py:SQLiteBackend._note_hit @b4d67d4e, cash/backends/sqlite_backend.py:SQLiteBackend._do_set_sync @fc1a8865, cash/backends/sqlite_backend.py:SQLiteBackend.BUSY_TIMEOUT_S == 5.0 -->
 Several processes can share the database, but only one writes at a time. A
 store waits its turn, up to 5 seconds per attempt; one that still cannot be
 written is reported as a failed store
