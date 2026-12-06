@@ -1671,16 +1671,20 @@ class InMemoryBackend(CacheBackend):
         entry = self._store.get(key)
         stored = entry[1] if entry is not None and _keeps_frozen(key, entry[0]) else None
         del entry
-        if key in self._frozen:
-            if stored is not None:
-                found = self._frozen_hit(key)
-                if found is not None:
-                    return found
-            else:
-                # Kept while the entry was frozen; ``frozen=True`` taken
-                # off since: this hit and the ones after get copies.
-                with self._lock:
-                    self._release_frozen(key)
+        if stored is not None:
+            # Asked under the lock, not by ``key in self._frozen`` here: a
+            # hit on another thread moves the key to the end (pop, then
+            # put back), and a test between the two found it missing, read
+            # a copy and kept that, so hits on two threads handed back two
+            # objects.
+            found = self._frozen_hit(key)
+            if found is not None:
+                return found
+        elif key in self._frozen:
+            # Kept while the entry was frozen; ``frozen=True`` taken
+            # off since: this hit and the ones after get copies.
+            with self._lock:
+                self._release_frozen(key)
         phase = phase_times.sub_begin(phase_times.READ_DECODE) if phase_times.ON else None
         try:
             metadata, value = self._get_copy(key)

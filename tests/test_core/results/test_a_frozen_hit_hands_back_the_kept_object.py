@@ -240,6 +240,7 @@ def test_hits_from_many_threads_hand_back_one_unchanged_object(cash_instance, ki
 
     produce()
     kept = produce()
+    assert produce() is kept  # positive control: kept before the threads start
     with ThreadPoolExecutor(4) as pool:
         got = list(pool.map(lambda _i: produce(), range(40)))
     assert all(g is kept for g in got), "a hit from another thread copied the kept object"
