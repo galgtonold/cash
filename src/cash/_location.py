@@ -411,7 +411,7 @@ def warn_old_ancestor_caches(cache_dir: str) -> None:
         if path in _OLD_ANCESTOR_CACHES_TOLD:
             continue
         _OLD_ANCESTOR_CACHES_TOLD.add(path)
-        written = "in an unstamped format" if stored is None else f"in format v{stored}"
+        written = "no cache format stamped" if stored is None else f"cache format {stored}"
         from .diagnostics import warn_diagnostic
         from .exceptions import CashWarning
 
@@ -419,8 +419,9 @@ def warn_old_ancestor_caches(cache_dir: str) -> None:
             warn_diagnostic(
                 CashWarning,
                 "CACHE-FORMAT-OLDER-LEFT",
-                f"left the cache at {path}, which an older cash wrote ({written}; this cash uses "
-                f"v{CACHE_FORMAT_VERSION}), alone and cached in {cache_dir} instead. A cache found "
+                f"the cache at {path} was written by an older cash ({written}; this cash reads "
+                f"and writes format {CACHE_FORMAT_VERSION}), so it is left alone, neither used nor "
+                f"cleared, and this run caches in {cache_dir} instead. A cache found only by looking "
                 "above the script is not cleared.",
                 "to use that folder anyway, its old entries cleared, set CASH_CACHE_DIR or "
                 "[tool.cash] cache_dir to it; delete it if nothing uses it any more.",

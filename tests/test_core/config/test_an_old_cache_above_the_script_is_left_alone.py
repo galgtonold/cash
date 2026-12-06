@@ -80,6 +80,9 @@ def test_an_old_cache_above_is_left_as_it_is_and_named_once(tmp_path):
     # Once, although the run reads its settings three times.
     assert first.stderr.count(_CODE) == 1, first.stderr
     assert str(outside / ".cash") in first.stderr, first.stderr
+    told = " ".join(first.stderr.split())
+    assert f"(cache format {_OLD}; this cash reads and writes format {CACHE_FORMAT_VERSION})" in told, told
+    assert f"so it is left alone, neither used nor cleared, and this run caches in {own} instead." in told, told
     # The script's own cache is now the first one up, so the walk stops there.
     assert _CODE not in second.stderr, second.stderr
 

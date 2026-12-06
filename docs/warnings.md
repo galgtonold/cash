@@ -332,14 +332,14 @@ when computing everything once is acceptable.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashWarning</span>
 
-<!-- claim: cash/_location.py:_holds_existing_cache @981d8f9b, cash/_location.py:warn_old_ancestor_caches @0b1262c4 -->
+<!-- claim: cash/_location.py:_holds_existing_cache @981d8f9b, cash/_location.py:warn_old_ancestor_caches @4541a429 -->
 **What happened.** A script with no project marker above it looks for a
 cache cash made in a folder above it, and uses the first one it finds. The
 one it found was written by an older cash, in a format this version cannot
 read. cash did not use it and did not clear it: the script caches where it
 would if that folder held no cache, beside itself or in a project further up.
-The message names the old cache, its format and this run's cache folder. It
-is shown once per old cache and process.
+The message names the old cache, both format numbers and this run's cache
+folder. It is shown once per old cache and process.
 
 **Why it matters.** A cache in an older format is cleared when cash opens it.
 One found only by looking above the script may belong to another project, or
