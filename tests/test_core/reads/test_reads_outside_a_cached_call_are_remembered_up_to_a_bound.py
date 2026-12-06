@@ -20,6 +20,8 @@ from __future__ import annotations
 import functools
 import gc
 import os
+import threading
+import traceback
 import warnings
 
 import pytest
@@ -98,10 +100,28 @@ def test_a_read_by_functions_past_the_bound_takes_no_stat(tmp_path):
     assert under.calls == BOUND  # positive control: under the bound each read is stat-ed
     reader(paths[BOUND : BOUND + 1])  # one past: the reader is marked
     read_credit._untracked_stats.clear()
-    with method_calls(read_credit, "regular_file_stat") as past, method_calls(os.path, "abspath") as resolved:
-        reader(paths[BOUND + 1 :])
+    # Only this thread's resolutions, with no collection in between: another
+    # thread's work, or a finalizer of an earlier test's object, is not the
+    # reads' (a Windows 3.12 run once counted one such call).
+    resolved: list = []
+    real_abspath = os.path.abspath
+    me = threading.get_ident()
+
+    def abspath(path):
+        if threading.get_ident() == me:
+            resolved.append("".join(traceback.format_stack(limit=8)))
+        return real_abspath(path)
+
+    gc.collect()
+    gc.disable()
+    try:
+        with method_calls(read_credit, "regular_file_stat") as past, pytest.MonkeyPatch.context() as mp:
+            mp.setattr(os.path, "abspath", abspath)
+            reader(paths[BOUND + 1 :])
+    finally:
+        gc.enable()
     assert past.calls == 0
-    assert resolved.calls == 0
+    assert resolved == [], resolved[0]
 
 
 def test_the_total_over_all_functions_is_bounded(tmp_path, monkeypatch):
