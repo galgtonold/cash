@@ -100,4 +100,5 @@ def test_a_memo_handing_over_a_changed_file_is_not_stored_and_says_so(tmp_path):
     said = [w for w in caught if getattr(w.message, "code", None) == "STORE-MEMO-STALE"]
     assert len(said) == 1, _codes(caught)
     assert said[0].category is CashCacheStoreFailedWarning
-    assert str(data) in str(said[0].message)
+    # Windows keeps the path case-folded.
+    assert os.path.normcase(str(data)) in os.path.normcase(str(said[0].message))
