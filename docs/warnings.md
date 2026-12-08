@@ -8,7 +8,7 @@ search:
 !!! info "Applies to: both paths"
     Every warning code cash emits, for `@cash.cache` users and notebook users. Each code says which path it comes from.
 
-<!-- claim: cash/diagnostics.py:DIAGNOSTIC_CODES @11f21d81 -->
+<!-- claim: cash/diagnostics.py:DIAGNOSTIC_CODES @c4e95f19 -->
 Every cash warning starts with a code in square brackets, such as
 `[CACHE-THRASH]`, and ends with a link to that code's section below.
 
@@ -2055,7 +2055,7 @@ message, so cash can record that read.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/tracking/read_credit.py:IDLE_READS_PER_CODE @8c252123, cash/tracking/read_credit.py:note_untracked_read @60d31a03, cash/decorator/file_deps.py:FileDeps.credit_remembered_reads @f7e24bfa -->
+<!-- claim: cash/tracking/read_credit.py:IDLE_READS_PER_CODE @8c252123, cash/tracking/read_credit.py:note_untracked_read @9aa7ff86, cash/decorator/file_deps.py:FileDeps.credit_remembered_reads @f7e24bfa -->
 **What happened.** A helper of the cached function read files while no
 cached function was running, more of them than cash remembers for one
 function (4,096), and this call reached the helper without the helper
@@ -3622,6 +3622,7 @@ The call succeeded, but its result was not written. Every code here starts `STOR
 | [STORE-IDENTITY-HELD](#store-identity-held) | decorator | the result holds the `id()` of a live object, or a weak reference; not stored |
 | [STORE-INPUT-CHANGED](#store-input-changed) | decorator | an input file changed during the call; not stored |
 | [STORE-LOCK-FAILED](#store-lock-failed) | decorator | the per-key lock failed; ran without it |
+| [STORE-MEMO-STALE](#store-memo-stale) | decorator | a helper that read a file earlier and not in this call (a memo) may have handed over a version since changed; not stored |
 | [STORE-METADATA-INVALID](#store-metadata-invalid) | decorator | a stored entry's metadata is unreadable |
 | [STORE-PARTS-SHARED](#store-parts-shared) | decorator | two parts of the result share memory a hit would split; not stored |
 | [STORE-PARTS-UNCHECKED](#store-parts-unchecked) | both | the result was too big to look through in time for a function sharing a part of it; not stored |
@@ -3856,6 +3857,29 @@ the result. Nothing becomes wrong.
 disk, or a filesystem where locking does not work.
 
 **When it is safe to ignore.** When nothing runs concurrently.
+
+### STORE-MEMO-STALE {#store-memo-stale}
+
+<span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheStoreFailedWarning</span>
+
+<!-- claim: cash/decorator/store.py:ResultStore._refusal @7aee221d, cash/decorator/file_deps.py:FileDeps.credit_remembered_reads @f7e24bfa -->
+**What happened.** A function the cached function calls read a file earlier
+in this process, did not read it during this call, and the file has changed
+since. The message names the file. The result was returned but not cached,
+and the next call's miss says so.
+
+**Why it matters.** cash takes such a function for a memo
+(`functools.lru_cache`, a module dict) that handed the call the data it
+read before. That data is from the old version of the file, so a result
+stored against the file as it is now could be wrong in a fresh process.
+
+**What to do.** Clear the memo when the file changes, or pass the path to
+the cached function as an argument, so each call's read is recorded with
+it. If the function keeps nothing between calls, read the file inside the
+cached call, where cash records the read.
+
+**When it is safe to ignore.** When the call is cheap and the warning is
+rare.
 
 ### STORE-METADATA-INVALID {#store-metadata-invalid}
 

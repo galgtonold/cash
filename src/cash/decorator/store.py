@@ -353,9 +353,23 @@ class ResultStore:
             refusal = "a global or other state it read changed while it ran"
         stale_memo = getattr(tracker, "stale_memo_reads", None)
         if refusal is None and stale_memo:
+            path = sorted(stale_memo)[0]
             refusal = (
                 f"a memoised helper handed it data read from an earlier version of "
-                f"{sorted(stale_memo)[0]}; a fresh process reads the file as it is now"
+                f"{path}; a fresh process reads the file as it is now"
+            )
+            self._notices.warn_once(
+                CashCacheStoreFailedWarning,
+                func_name,
+                "memo_stale",
+                f"@cash.cache on {func_name}: a function it calls read {path} earlier in this process "
+                f"and did not read it in this call, and the file has changed since. cash takes that "
+                f"function for a memo (an lru_cache, a module dict) that handed the call the old "
+                f"version's data, so the result was returned but not cached.",
+                code="STORE-MEMO-STALE",
+                fix="clear the memo when the file changes, or pass the path to the cached function as an "
+                "argument so each call's read is recorded. If the function is no memo, read the file "
+                "inside the cached call, where cash records it.",
             )
         unknown_memo = getattr(tracker, "unknown_memo_readers", None)
         if refusal is None and unknown_memo:

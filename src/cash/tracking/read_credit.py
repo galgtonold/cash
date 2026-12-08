@@ -20,6 +20,7 @@ from cash._paths import is_remote_url, normalize_path
 from cash.install_paths import is_user_path
 from cash.tracking import io_watch
 from cash.tracking.read_classification import is_cash_internal, is_pseudo_fs, regular_file_stat
+from cash.tracking.tracker_context import set_aside_tracker
 
 from .. import _weak
 
@@ -367,6 +368,10 @@ def note_untracked_read(path: Any, frame: Any) -> None:
     every ``open`` in the process.
     """
     try:
+        held = set_aside_tracker.get()
+        if held is not None:
+            _credit_to_call(held, frame)
+            return
         codes = []
         unresolved = _unresolved_by_code
         open_records = False  # is any code on the stack still recorded?
@@ -425,6 +430,25 @@ def note_untracked_read(path: Any, frame: Any) -> None:
             _trim_idle()
     except Exception:  # attribution is an aid, never a failure
         logger.debug("[TRACKER] could not note an untracked read of %r", path, exc_info=True)
+
+
+def _credit_to_call(tracker: "FileAccessTracker", frame: Any) -> None:
+    """A read made in an `untracked` block inside a cached call: not the
+    call's input, but the user code that made it ran in the call. Recorded
+    as such (`FileAccessTracker.note_reading_code`), not as a read outside
+    every call -- which a later check of the call took for a memo handing
+    over the file as it was before (`FileDeps.credit_remembered_reads`), and
+    refused the store when the code had since written the file."""
+    first = True
+    while frame is not None:
+        code = frame.f_code
+        kind = frame_kind(code.co_filename)
+        if kind == "wrapper" or (kind == "cash" and first):
+            return  # past the call, or cash reading its own files
+        if kind == "user":
+            tracker.note_reading_code(code)
+            first = False
+        frame = frame.f_back
 
 
 def credited_reads(code: Any) -> dict[str, Any]:

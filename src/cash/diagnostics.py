@@ -484,6 +484,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "STORE-LOCK-FAILED",  # lock acquisition failed; proceeding unlocked
         "STORE-DEFAULT-CHANGED",  # a notebook call changed its callee's own
         # default (a memo default), so the result was not stored
+        "STORE-MEMO-STALE",  # a helper that read a file earlier and not in
+        # this call (a memo) handed it a version since changed: not stored
         "STORE-STATE-CHANGED",  # a global the key read changed (another
         # thread) while the call ran, so the result was not stored
         "STORE-WORK-RUNNING",  # work the call handed to a thread or pool was
