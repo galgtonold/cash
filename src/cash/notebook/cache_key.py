@@ -1209,7 +1209,7 @@ def _recorded_reads_component(
     user's modules it reads holds (``recorded_reads.read_parts``), for its key.
 
     Read now for the runtime's own key, and recorded under *statement* (the
-    rest of the key). Any other key -- the simulation's above all -- runs
+    rest of the key, less the globals the called functions read). Any other key -- the simulation's above all -- runs
     where the environment and the modules hold what the whole notebook left
     in them, so an ``os.environ["MODE"] = "b"`` or a ``mylib.K = 7`` in a
     cell below a reader would re-key the reader and send it to run again: a
@@ -1342,7 +1342,8 @@ def compute_cache_key(
     held_data = held_data_part(module_classes.values(), ctx.user_ns) if module_classes else None
     if held_data:
         callee_deps.append(held_data)
-    callee_component = f":callees:{':'.join(callee_deps)}" if callee_deps else ""
+    callee_globals = f":callees:{':'.join(callee_deps)}" if callee_deps else ""
+    callee_component = ""
     if unfollowed:
         # A value too large to find every notebook function in: what those
         # functions read is not in the key, so no key may match it. The
@@ -1370,14 +1371,23 @@ def compute_cache_key(
 
     combined_hash_str = (
         f"{source_hash}:{':'.join(input_hashes)}{func_component}{module_component}"
-        f"{occurrence_component}{callee_component}"
+        f"{occurrence_component}{callee_globals}{callee_component}"
     )
     unmatched = bool(unfollowed or (by_string and not followed) or unkeyed_modules)
     # What the environment reads in the statement return and the data of the
     # user's modules it reads hold: a new value is a new entry. Last, and only
-    # when there is some, so every other key is unchanged.
+    # when there is some, so every other key is unchanged. Recorded under the
+    # rest of the key less the callees' globals: the simulation keys those
+    # with the lineages the kernel holds now, which a cell below moved on
+    # (``C["t"].append(1)`` under ``a = mode() + rated(5)``, ``rated``
+    # reading ``C``), so it never found the record and keyed the reader with
+    # the environment as the whole notebook left it.
     reads, environment = _recorded_reads_component(
-        code, ctx, f"{namespace}:{combined_hash_str}", held_code=namespace == "call"
+        code,
+        ctx,
+        f"{namespace}:{source_hash}:{':'.join(input_hashes)}{func_component}{module_component}"
+        f"{occurrence_component}{callee_component}",
+        held_code=namespace == "call",
     )
     combined_hash_str += reads
     # A routine at a module's attribute the call reads that could not be

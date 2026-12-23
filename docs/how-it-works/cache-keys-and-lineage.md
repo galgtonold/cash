@@ -115,7 +115,7 @@ type faster, or one that cannot be pickled, register a hasher; see [custom hashe
 
 ### The statement key
 
-<!-- claim: cash/notebook/cache_key.py:compute_cache_key @4de00a0b -->
+<!-- claim: cash/notebook/cache_key.py:compute_cache_key @d5ee68a5 -->
 Every statement key is built by one function. It joins these parts with
 colons, in this order, and hashes the result:
 
