@@ -364,12 +364,33 @@ class ResultStore:
                 "memo_stale",
                 f"@cash.cache on {func_name}: a function it calls read {path} earlier in this process "
                 f"and did not read it in this call, and the file has changed since. cash takes that "
-                f"function for a memo (an lru_cache, a module dict) that handed the call the old "
-                f"version's data, so the result was returned but not cached.",
+                f"function for a memo (an lru_cache, a module dict, or an lru_cache under @cash.cache "
+                f"itself) that handed the call the old version's data, so the result was returned but "
+                f"not cached.",
                 code="STORE-MEMO-STALE",
                 fix="clear the memo when the file changes, or pass the path to the cached function as an "
                 "argument so each call's read is recorded. If the function is no memo, read the file "
                 "inside the cached call, where cash records it.",
+            )
+        stale_globals = getattr(tracker, "stale_memo_globals", None)
+        if refusal is None and stale_globals:
+            memo = sorted(stale_globals)[0]
+            moved = ", ".join(sorted(stale_globals[memo]))
+            refusal = (
+                f"the lru_cache memo {memo} answered it from what it computed before {moved} changed; "
+                f"a fresh process computes it with the value as it is now"
+            )
+            self._notices.warn_once(
+                CashCacheStoreFailedWarning,
+                func_name,
+                "memo_stale_global",
+                f"@cash.cache on {func_name}: {moved} changed after the functools.lru_cache memo {memo} "
+                f"began holding answers, and the memo answered this call from what it computed earlier in "
+                f"this process. That answer may come from the old value, so the result was returned but "
+                f"not cached.",
+                code="STORE-MEMO-STALE",
+                fix=f"call {memo}.cache_clear() when what it reads changes, or pass the value to it as an "
+                "argument, so the memo keys on it.",
             )
         unknown_memo = getattr(tracker, "unknown_memo_readers", None)
         if refusal is None and unknown_memo:

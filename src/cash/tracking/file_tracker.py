@@ -334,6 +334,12 @@ class FileAccessTracker:
         # Files a memo handed this block data from that was read from an
         # EARLIER version of the file (see `FileDeps.credit_remembered_reads`).
         self.stale_memo_reads: set[str] = set()
+        # The ``lru_cache`` memos a cached call reaches, as they were before
+        # its body ran (`memo_watch.glance`), and those that answered it
+        # from what they computed before a global they read moved: memo ->
+        # the globals (see `FileDeps.credit_remembered_reads`).
+        self.memo_glances: list[Any] = []
+        self.stale_memo_globals: dict[str, frozenset[str]] = {}
         # Helpers this block reached that read more files outside cached
         # calls than cash remembers, with nothing to say which of them this
         # block was handed (see `FileDeps.credit_remembered_reads`).
