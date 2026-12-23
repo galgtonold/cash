@@ -738,6 +738,39 @@ each source with its token and asks it again on every lookup
 ([Cached functions that call it](tutorials/feature-guides/dynamic-dependencies.md#cached-functions-that-call-it)).
 See [Dynamic dependencies](tutorials/feature-guides/dynamic-dependencies.md).
 
+### Leaving a block's files out: `cash.untracked()` { #untracked }
+
+```python
+import cash
+
+def configure_game(path):              # rewrites its config at start
+    text = open(path).read()
+    open(path, "w").write(text)
+
+@cash.cache
+def setup(level):
+    with cash.untracked():
+        configure_game("config.ini")
+    return level * 2
+```
+
+<!-- claim: cash/tracking/tracker_context.py:untracked.__enter__ @48f30221, cash/tracking/read_credit.py:note_untracked_read @9aa7ff86 -->
+Files read or written inside a `with cash.untracked():` block are not inputs
+of the call: a change to them reruns nothing, and the call's result is
+stored as if the block read no file. Use it for a file that changes on every
+run without changing the result, such as a game or tool that rewrites its
+own config when it starts. The block's code is still part of the key, so an
+edit to `configure_game` reruns the call.
+
+What the block does is skipped on a hit, as any other line of the body is:
+here the config is not rewritten when `setup(3)` is served from the cache.
+The block hides files only: a process setting it changes (a logger's level,
+`os.environ`) still makes the call run uncached, with a warning, and a
+file write in it is still listed by
+[`IMPURE-SIDE-EFFECTS`](warnings.md#impure-side-effects), which
+`# @cash:assume-safe` on that line silences. In a notebook statement the same
+holds: a file the block reads is not checked before the statement is served.
+
 ### `cache_if=`
 
 ```python

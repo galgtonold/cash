@@ -33,8 +33,13 @@ set_aside_tracker: contextvars.ContextVar[Optional["FileAccessTracker"]] = conte
 
 
 class untracked:
-    """Run cash's OWN I/O without it becoming anyone's dependency.
+    """``with cash.untracked():`` -- the files a block reads or writes are no
+    input of the cached call running it (docs/decorator.md#untracked): a
+    helper rewriting a config it reads at every start no longer reruns the
+    call. The block's code stays in the key; a process setting it changes is
+    still seen.
 
+    cash uses it for its OWN I/O, so that it becomes nobody's dependency.
     A nested cached call does its bookkeeping -- resolving configuration,
     reading ``pyproject.toml``, walking up for project markers -- while the
     OUTER call's tracker is live, so those reads were recorded as the outer

@@ -11,7 +11,7 @@
   ``cash.notebook.statement``.
 
 Purity decorators (``pure``, ``stateful``, ``is_pure``, ``is_stateful``) and
-the ``assume_safe`` block are part of the public API; import them from
+the ``assume_safe`` and ``untracked`` blocks are part of the public API; import them from
 ``cash``, e.g. ``from cash import pure``.
 """
 
@@ -66,6 +66,7 @@ from .purity import is_pure, is_stateful, pure, stateful
 from .remote_source import RemoteFileDataSource
 from .tracking.file_tracker import install_read_watch
 from .tracking.randomness import CashRandomnessWarning
+from .tracking.tracker_context import untracked
 
 
 def _read_watch_on() -> bool:
@@ -389,6 +390,7 @@ __all__ = [
     "is_pure",
     "is_stateful",
     "assume_safe",
+    "untracked",
     # Configuration (stable)
     "get_config",
     "CashConfig",
