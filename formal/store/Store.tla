@@ -18,7 +18,7 @@ CONSTANTS Procs,    \* the processes
           MaxOps,   \* how many operations each process does
           Ops,      \* which: a subset of {"write", "remove", "flush"}
           WaitForClaims  \* TRUE: a removal waits for the rewrites under
-                         \* way and then looks for the entry again
+                         \* way, keeps new ones off, and looks again
 
 Chunks == UNION {Needs[k] : k \in Keys}
 Packs == (SUBSET Chunks) \ {{}}
@@ -37,7 +37,7 @@ variables
   \* pack -> its mtime, 0 when there is no such file
   pack = [p \in Packs |-> IF Start # {} /\ p = StartPack THEN 1 ELSE 0],
   claim = {},
-  claims = 0,  \* how many were ever made: the mtime of the packs' folder
+  holds = {},  \* the processes that keep the others from rewriting
   clock = 1,
   writes = Cardinality(Start),
   \* Only for the properties: the ids written before a remove that has
@@ -68,7 +68,7 @@ variables
   own = [p \in Packs |-> 0],            \* pack -> its mtime as this process left it
   pending = {},                         \* packs a write in flight will hold
   places = <<>>, fresh = {}, before = {}, todo = {}, victim = {},
-  old = {}, new = {}, live = {}, tell = {}, seen = 0, aside = 0, made = 0, doomed = {}, first = TRUE, seenClaims = 0, moved = FALSE,
+  old = {}, new = {}, live = {}, tell = {}, seen = 0, aside = 0, made = 0, doomed = {}, moved = FALSE,
   target = "Op";
 begin
 Op:
@@ -139,19 +139,20 @@ Op:
     before := IF held[key] # <<>> THEN {held[key][c] : c \in DOMAIN held[key]}
               ELSE IF Readable(key) THEN {inode[entry[key]].places[c] : c \in DOMAIN inode[entry[key]].places} ELSE {};
   Unlink:
-    \* Of the key, also while a rewrite holds its entry aside. A write that
-    \* lands during a second look counts as after the removal.
-    if first then doomed := past[key]; first := FALSE; end if;
+    \* Of the key, also while a rewrite holds its entry aside.
+    doomed := past[key];
     entry[key] := 0; latest[key] := 0;
     if ~WaitForClaims then goto Release; end if;
-  Wait: \* [chunk_store: wait_for_rewrites]
-    await claim = {}; seenClaims := claims;
+  Hold: \* [chunk_store: no_rewrites]
+    holds := holds \cup {self};
+  Wait:
+    await claim = {};
   Look:
-    if entry[key] # 0 then goto Unlink; end if;
-  Still: \* a rewrite begun since then may have had the entry aside
-    if claims # seenClaims then goto Wait; end if;
+    entry[key] := 0; latest[key] := 0;
+  Unhold:
+    holds := holds \ {self};
   Release:
-    gone := gone \cup doomed; doomed := {}; first := TRUE;
+    gone := gone \cup doomed; doomed := {};
     held[key] := <<>>; todo := before; old := before; target := "Compact";
 
   \* ---- removing packs nothing holds [chunk_store: _drop] ----
@@ -186,9 +187,11 @@ Op:
         old := CHOOSE p \in candidates : TRUE;
         live := {c \in Chunks : \E x \in Keys : c \in DOMAIN held[x] /\ held[x][c] = old};
         tell := {x \in Keys : \E c \in DOMAIN held[x] : held[x][c] = old};
-        claim := claim \cup {old}; claims := claims + 1;
+        claim := claim \cup {old};
       end if;
     end with;
+  Give: \* [chunk_store: _compact_one]: a removal under way goes first
+    if holds # {} then claim := claim \ {old}; goto Again; end if;
   CompactRead: \* every holder can be told, and the old pack is there
     if \/ pack[old] = 0
        \/ \E x \in tell : ~Readable(x) \/ \A c \in DOMAIN inode[entry[x]].places : inode[entry[x]].places[c] # old
@@ -248,8 +251,8 @@ Op:
 end process;
 end algorithm; *)
 \* BEGIN TRANSLATION
-VARIABLES inode, entry, pack, claim, claims, clock, writes, gone, past, 
-          latest, pc
+VARIABLES inode, entry, pack, claim, holds, clock, writes, gone, past, latest, 
+          pc
 
 (* define statement *)
 Readable(k) == entry[k] # 0 /\ inode[entry[k]].whole
@@ -262,12 +265,12 @@ NothingLost == (\A p \in Procs : pc[p] = "Done") => \A k \in Keys : latest[k] # 
 
 VARIABLES ops, key, id, indexed, held, known, own, pending, places, fresh, 
           before, todo, victim, old, new, live, tell, seen, aside, made, 
-          doomed, first, seenClaims, moved, target
+          doomed, moved, target
 
-vars == << inode, entry, pack, claim, claims, clock, writes, gone, past, 
+vars == << inode, entry, pack, claim, holds, clock, writes, gone, past, 
            latest, pc, ops, key, id, indexed, held, known, own, pending, 
            places, fresh, before, todo, victim, old, new, live, tell, seen, 
-           aside, made, doomed, first, seenClaims, moved, target >>
+           aside, made, doomed, moved, target >>
 
 ProcSet == (Procs)
 
@@ -276,7 +279,7 @@ Init == (* Global variables *)
         /\ entry = [k \in Keys |-> IF k \in Start THEN CHOOSE i \in DOMAIN StartKeys : StartKeys[i] = k ELSE 0]
         /\ pack = [p \in Packs |-> IF Start # {} /\ p = StartPack THEN 1 ELSE 0]
         /\ claim = {}
-        /\ claims = 0
+        /\ holds = {}
         /\ clock = 1
         /\ writes = Cardinality(Start)
         /\ gone = {}
@@ -304,8 +307,6 @@ Init == (* Global variables *)
         /\ aside = [self \in Procs |-> 0]
         /\ made = [self \in Procs |-> 0]
         /\ doomed = [self \in Procs |-> {}]
-        /\ first = [self \in Procs |-> TRUE]
-        /\ seenClaims = [self \in Procs |-> 0]
         /\ moved = [self \in Procs |-> FALSE]
         /\ target = [self \in Procs |-> "Op"]
         /\ pc = [self \in ProcSet |-> "Op"]
@@ -327,11 +328,11 @@ Op(self) == /\ pc[self] = "Op"
                              /\ pc' = [pc EXCEPT ![self] = "FlushRead"]
                   ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
                        /\ UNCHANGED << ops, key >>
-            /\ UNCHANGED << inode, entry, pack, claim, claims, clock, writes, 
+            /\ UNCHANGED << inode, entry, pack, claim, holds, clock, writes, 
                             gone, past, latest, id, indexed, held, known, own, 
                             pending, places, fresh, before, todo, victim, old, 
-                            new, live, tell, seen, aside, made, doomed, first, 
-                            seenClaims, moved, target >>
+                            new, live, tell, seen, aside, made, doomed, moved, 
+                            target >>
 
 Index(self) == /\ pc[self] = "Index"
                /\ IF indexed[self] = 0
@@ -343,21 +344,21 @@ Index(self) == /\ pc[self] = "Index"
                      ELSE /\ TRUE
                           /\ UNCHANGED << clock, indexed, held, known >>
                /\ pc' = [pc EXCEPT ![self] = "Put"]
-               /\ UNCHANGED << inode, entry, pack, claim, claims, writes, gone, 
+               /\ UNCHANGED << inode, entry, pack, claim, holds, writes, gone, 
                                past, latest, ops, key, id, own, pending, 
                                places, fresh, before, todo, victim, old, new, 
-                               live, tell, seen, aside, made, doomed, first, 
-                               seenClaims, moved, target >>
+                               live, tell, seen, aside, made, doomed, moved, 
+                               target >>
 
 Put(self) == /\ pc[self] = "Put"
              /\ places' = [places EXCEPT ![self] = <<>>]
              /\ fresh' = [fresh EXCEPT ![self] = Needs[key[self]]]
              /\ pc' = [pc EXCEPT ![self] = "Touch"]
-             /\ UNCHANGED << inode, entry, pack, claim, claims, clock, writes, 
+             /\ UNCHANGED << inode, entry, pack, claim, holds, clock, writes, 
                              gone, past, latest, ops, key, id, indexed, held, 
                              known, own, pending, before, todo, victim, old, 
-                             new, live, tell, seen, aside, made, doomed, first, 
-                             seenClaims, moved, target >>
+                             new, live, tell, seen, aside, made, doomed, moved, 
+                             target >>
 
 Touch(self) == /\ pc[self] = "Touch"
                /\ IF \E c \in fresh[self] : c \in DOMAIN known[self]
@@ -377,10 +378,10 @@ Touch(self) == /\ pc[self] = "Touch"
                      ELSE /\ pc' = [pc EXCEPT ![self] = "Pack"]
                           /\ UNCHANGED << pack, clock, known, own, pending, 
                                           places, fresh >>
-               /\ UNCHANGED << inode, entry, claim, claims, writes, gone, past, 
+               /\ UNCHANGED << inode, entry, claim, holds, writes, gone, past, 
                                latest, ops, key, id, indexed, held, before, 
                                todo, victim, old, new, live, tell, seen, aside, 
-                               made, doomed, first, seenClaims, moved, target >>
+                               made, doomed, moved, target >>
 
 Pack(self) == /\ pc[self] = "Pack"
               /\ IF fresh[self] # {}
@@ -394,11 +395,10 @@ Pack(self) == /\ pc[self] = "Pack"
                          /\ UNCHANGED << pack, clock, known, own, pending, 
                                          places >>
               /\ pc' = [pc EXCEPT ![self] = "Create"]
-              /\ UNCHANGED << inode, entry, claim, claims, writes, gone, past, 
+              /\ UNCHANGED << inode, entry, claim, holds, writes, gone, past, 
                               latest, ops, key, id, indexed, held, fresh, 
                               before, todo, victim, old, new, live, tell, seen, 
-                              aside, made, doomed, first, seenClaims, moved, 
-                              target >>
+                              aside, made, doomed, moved, target >>
 
 Create(self) == /\ pc[self] = "Create"
                 /\ writes' = writes + 1
@@ -410,11 +410,10 @@ Create(self) == /\ pc[self] = "Create"
                            /\ pc' = [pc EXCEPT ![self] = "Header"]
                       ELSE /\ pc' = [pc EXCEPT ![self] = "Replace"]
                            /\ UNCHANGED << inode, entry, made >>
-                /\ UNCHANGED << pack, claim, claims, clock, gone, past, latest, 
+                /\ UNCHANGED << pack, claim, holds, clock, gone, past, latest, 
                                 ops, key, indexed, held, known, own, pending, 
                                 places, fresh, before, todo, victim, old, new, 
-                                live, tell, seen, aside, doomed, first, 
-                                seenClaims, moved, target >>
+                                live, tell, seen, aside, doomed, moved, target >>
 
 Header(self) == /\ pc[self] = "Header"
                 /\ inode' = [inode EXCEPT ![made[self]].whole = TRUE]
@@ -424,11 +423,11 @@ Header(self) == /\ pc[self] = "Header"
                       ELSE /\ TRUE
                            /\ UNCHANGED latest
                 /\ pc' = [pc EXCEPT ![self] = "Commit"]
-                /\ UNCHANGED << entry, pack, claim, claims, clock, writes, 
-                                gone, ops, key, id, indexed, held, known, own, 
+                /\ UNCHANGED << entry, pack, claim, holds, clock, writes, gone, 
+                                ops, key, id, indexed, held, known, own, 
                                 pending, places, fresh, before, todo, victim, 
                                 old, new, live, tell, seen, aside, made, 
-                                doomed, first, seenClaims, moved, target >>
+                                doomed, moved, target >>
 
 Replace(self) == /\ pc[self] = "Replace"
                  /\ inode' = Append(inode, Entry(id[self], places[self]))
@@ -436,11 +435,11 @@ Replace(self) == /\ pc[self] = "Replace"
                  /\ entry' = [entry EXCEPT ![key[self]] = Len(inode')]
                  /\ latest' = [latest EXCEPT ![key[self]] = id[self]]
                  /\ pc' = [pc EXCEPT ![self] = "Commit"]
-                 /\ UNCHANGED << pack, claim, claims, clock, writes, gone, ops, 
+                 /\ UNCHANGED << pack, claim, holds, clock, writes, gone, ops, 
                                  key, id, indexed, held, known, own, pending, 
                                  places, fresh, before, todo, victim, old, new, 
-                                 live, tell, seen, aside, made, doomed, first, 
-                                 seenClaims, moved, target >>
+                                 live, tell, seen, aside, made, doomed, moved, 
+                                 target >>
 
 Commit(self) == /\ pc[self] = "Commit"
                 /\ before' = [before EXCEPT ![self] = {held[self][key[self]][c] : c \in DOMAIN held[self][key[self]]}]
@@ -450,85 +449,85 @@ Commit(self) == /\ pc[self] = "Commit"
                 /\ old' = [old EXCEPT ![self] = before'[self] \cup {places[self][c] : c \in DOMAIN places[self]}]
                 /\ target' = [target EXCEPT ![self] = "Compact"]
                 /\ pc' = [pc EXCEPT ![self] = "Drop"]
-                /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
+                /\ UNCHANGED << inode, entry, pack, claim, holds, clock, 
                                 writes, gone, past, latest, ops, key, id, 
                                 indexed, known, own, places, fresh, victim, 
                                 new, live, tell, seen, aside, made, doomed, 
-                                first, seenClaims, moved >>
+                                moved >>
 
 Remove(self) == /\ pc[self] = "Remove"
                 /\ before' = [before EXCEPT ![self] = IF held[self][key[self]] # <<>> THEN {held[self][key[self]][c] : c \in DOMAIN held[self][key[self]]}
                                                       ELSE IF Readable(key[self]) THEN {inode[entry[key[self]]].places[c] : c \in DOMAIN inode[entry[key[self]]].places} ELSE {}]
                 /\ pc' = [pc EXCEPT ![self] = "Unlink"]
-                /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
+                /\ UNCHANGED << inode, entry, pack, claim, holds, clock, 
                                 writes, gone, past, latest, ops, key, id, 
                                 indexed, held, known, own, pending, places, 
                                 fresh, todo, victim, old, new, live, tell, 
-                                seen, aside, made, doomed, first, seenClaims, 
-                                moved, target >>
+                                seen, aside, made, doomed, moved, target >>
 
 Unlink(self) == /\ pc[self] = "Unlink"
-                /\ IF first[self]
-                      THEN /\ doomed' = [doomed EXCEPT ![self] = past[key[self]]]
-                           /\ first' = [first EXCEPT ![self] = FALSE]
-                      ELSE /\ TRUE
-                           /\ UNCHANGED << doomed, first >>
+                /\ doomed' = [doomed EXCEPT ![self] = past[key[self]]]
                 /\ entry' = [entry EXCEPT ![key[self]] = 0]
                 /\ latest' = [latest EXCEPT ![key[self]] = 0]
                 /\ IF ~WaitForClaims
                       THEN /\ pc' = [pc EXCEPT ![self] = "Release"]
-                      ELSE /\ pc' = [pc EXCEPT ![self] = "Wait"]
-                /\ UNCHANGED << inode, pack, claim, claims, clock, writes, 
-                                gone, past, ops, key, id, indexed, held, known, 
-                                own, pending, places, fresh, before, todo, 
-                                victim, old, new, live, tell, seen, aside, 
-                                made, seenClaims, moved, target >>
+                      ELSE /\ pc' = [pc EXCEPT ![self] = "Hold"]
+                /\ UNCHANGED << inode, pack, claim, holds, clock, writes, gone, 
+                                past, ops, key, id, indexed, held, known, own, 
+                                pending, places, fresh, before, todo, victim, 
+                                old, new, live, tell, seen, aside, made, moved, 
+                                target >>
+
+Hold(self) == /\ pc[self] = "Hold"
+              /\ holds' = (holds \cup {self})
+              /\ pc' = [pc EXCEPT ![self] = "Wait"]
+              /\ UNCHANGED << inode, entry, pack, claim, clock, writes, gone, 
+                              past, latest, ops, key, id, indexed, held, known, 
+                              own, pending, places, fresh, before, todo, 
+                              victim, old, new, live, tell, seen, aside, made, 
+                              doomed, moved, target >>
 
 Wait(self) == /\ pc[self] = "Wait"
               /\ claim = {}
-              /\ seenClaims' = [seenClaims EXCEPT ![self] = claims]
               /\ pc' = [pc EXCEPT ![self] = "Look"]
-              /\ UNCHANGED << inode, entry, pack, claim, claims, clock, writes, 
+              /\ UNCHANGED << inode, entry, pack, claim, holds, clock, writes, 
                               gone, past, latest, ops, key, id, indexed, held, 
                               known, own, pending, places, fresh, before, todo, 
                               victim, old, new, live, tell, seen, aside, made, 
-                              doomed, first, moved, target >>
+                              doomed, moved, target >>
 
 Look(self) == /\ pc[self] = "Look"
-              /\ IF entry[key[self]] # 0
-                    THEN /\ pc' = [pc EXCEPT ![self] = "Unlink"]
-                    ELSE /\ pc' = [pc EXCEPT ![self] = "Still"]
-              /\ UNCHANGED << inode, entry, pack, claim, claims, clock, writes, 
-                              gone, past, latest, ops, key, id, indexed, held, 
-                              known, own, pending, places, fresh, before, todo, 
-                              victim, old, new, live, tell, seen, aside, made, 
-                              doomed, first, seenClaims, moved, target >>
+              /\ entry' = [entry EXCEPT ![key[self]] = 0]
+              /\ latest' = [latest EXCEPT ![key[self]] = 0]
+              /\ pc' = [pc EXCEPT ![self] = "Unhold"]
+              /\ UNCHANGED << inode, pack, claim, holds, clock, writes, gone, 
+                              past, ops, key, id, indexed, held, known, own, 
+                              pending, places, fresh, before, todo, victim, 
+                              old, new, live, tell, seen, aside, made, doomed, 
+                              moved, target >>
 
-Still(self) == /\ pc[self] = "Still"
-               /\ IF claims # seenClaims[self]
-                     THEN /\ pc' = [pc EXCEPT ![self] = "Wait"]
-                     ELSE /\ pc' = [pc EXCEPT ![self] = "Release"]
-               /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
-                               writes, gone, past, latest, ops, key, id, 
-                               indexed, held, known, own, pending, places, 
-                               fresh, before, todo, victim, old, new, live, 
-                               tell, seen, aside, made, doomed, first, 
-                               seenClaims, moved, target >>
+Unhold(self) == /\ pc[self] = "Unhold"
+                /\ holds' = holds \ {self}
+                /\ pc' = [pc EXCEPT ![self] = "Release"]
+                /\ UNCHANGED << inode, entry, pack, claim, clock, writes, gone, 
+                                past, latest, ops, key, id, indexed, held, 
+                                known, own, pending, places, fresh, before, 
+                                todo, victim, old, new, live, tell, seen, 
+                                aside, made, doomed, moved, target >>
 
 Release(self) == /\ pc[self] = "Release"
                  /\ gone' = (gone \cup doomed[self])
                  /\ doomed' = [doomed EXCEPT ![self] = {}]
-                 /\ first' = [first EXCEPT ![self] = TRUE]
                  /\ held' = [held EXCEPT ![self][key[self]] = <<>>]
                  /\ todo' = [todo EXCEPT ![self] = before[self]]
                  /\ old' = [old EXCEPT ![self] = before[self]]
                  /\ target' = [target EXCEPT ![self] = "Compact"]
                  /\ pc' = [pc EXCEPT ![self] = "Drop"]
-                 /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
+                 /\ UNCHANGED << inode, entry, pack, claim, holds, clock, 
                                  writes, past, latest, ops, key, id, indexed, 
                                  known, own, pending, places, fresh, before, 
                                  victim, new, live, tell, seen, aside, made, 
-                                 seenClaims, moved >>
+                                 moved >>
 
 Drop(self) == /\ pc[self] = "Drop"
               /\ IF todo[self] # {} /\ indexed[self] = 0
@@ -538,11 +537,11 @@ Drop(self) == /\ pc[self] = "Drop"
                     ELSE /\ TRUE
                          /\ UNCHANGED << clock, indexed, held >>
               /\ pc' = [pc EXCEPT ![self] = "DropOne"]
-              /\ UNCHANGED << inode, entry, pack, claim, claims, writes, gone, 
+              /\ UNCHANGED << inode, entry, pack, claim, holds, writes, gone, 
                               past, latest, ops, key, id, known, own, pending, 
                               places, fresh, before, todo, victim, old, new, 
-                              live, tell, seen, aside, made, doomed, first, 
-                              seenClaims, moved, target >>
+                              live, tell, seen, aside, made, doomed, moved, 
+                              target >>
 
 DropOne(self) == /\ pc[self] = "DropOne"
                  /\ IF todo[self] # {}
@@ -558,23 +557,21 @@ DropOne(self) == /\ pc[self] = "DropOne"
                                   THEN /\ pc' = [pc EXCEPT ![self] = "Again"]
                                   ELSE /\ pc' = [pc EXCEPT ![self] = "Compact"]
                             /\ UNCHANGED << todo, victim >>
-                 /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
+                 /\ UNCHANGED << inode, entry, pack, claim, holds, clock, 
                                  writes, gone, past, latest, ops, key, id, 
                                  indexed, held, known, own, pending, places, 
                                  fresh, before, old, new, live, tell, seen, 
-                                 aside, made, doomed, first, seenClaims, moved, 
-                                 target >>
+                                 aside, made, doomed, moved, target >>
 
 DropFile(self) == /\ pc[self] = "DropFile"
                   /\ pack' = [pack EXCEPT ![victim[self]] = 0]
                   /\ known' = [known EXCEPT ![self] = [c \in {x \in DOMAIN known[self] : known[self][x] # victim[self]} |-> known[self][c]]]
                   /\ pc' = [pc EXCEPT ![self] = "DropOne"]
-                  /\ UNCHANGED << inode, entry, claim, claims, clock, writes, 
+                  /\ UNCHANGED << inode, entry, claim, holds, clock, writes, 
                                   gone, past, latest, ops, key, id, indexed, 
                                   held, own, pending, places, fresh, before, 
                                   todo, victim, old, new, live, tell, seen, 
-                                  aside, made, doomed, first, seenClaims, 
-                                  moved, target >>
+                                  aside, made, doomed, moved, target >>
 
 Compact(self) == /\ pc[self] = "Compact"
                  /\ target' = [target EXCEPT ![self] = "Op"]
@@ -583,18 +580,29 @@ Compact(self) == /\ pc[self] = "Compact"
                                                          /\ {c \in Chunks : \E x \in Keys : c \in DOMAIN held[self][x] /\ held[self][x][c] = p} # p} IN
                       IF candidates = {}
                          THEN /\ pc' = [pc EXCEPT ![self] = "Again"]
-                              /\ UNCHANGED << claim, claims, old, live, tell >>
+                              /\ UNCHANGED << claim, old, live, tell >>
                          ELSE /\ old' = [old EXCEPT ![self] = CHOOSE p \in candidates : TRUE]
                               /\ live' = [live EXCEPT ![self] = {c \in Chunks : \E x \in Keys : c \in DOMAIN held[self][x] /\ held[self][x][c] = old'[self]}]
                               /\ tell' = [tell EXCEPT ![self] = {x \in Keys : \E c \in DOMAIN held[self][x] : held[self][x][c] = old'[self]}]
                               /\ claim' = (claim \cup {old'[self]})
-                              /\ claims' = claims + 1
-                              /\ pc' = [pc EXCEPT ![self] = "CompactRead"]
-                 /\ UNCHANGED << inode, entry, pack, clock, writes, gone, past, 
-                                 latest, ops, key, id, indexed, held, known, 
-                                 own, pending, places, fresh, before, todo, 
-                                 victim, new, seen, aside, made, doomed, first, 
-                                 seenClaims, moved >>
+                              /\ pc' = [pc EXCEPT ![self] = "Give"]
+                 /\ UNCHANGED << inode, entry, pack, holds, clock, writes, 
+                                 gone, past, latest, ops, key, id, indexed, 
+                                 held, known, own, pending, places, fresh, 
+                                 before, todo, victim, new, seen, aside, made, 
+                                 doomed, moved >>
+
+Give(self) == /\ pc[self] = "Give"
+              /\ IF holds # {}
+                    THEN /\ claim' = claim \ {old[self]}
+                         /\ pc' = [pc EXCEPT ![self] = "Again"]
+                    ELSE /\ pc' = [pc EXCEPT ![self] = "CompactRead"]
+                         /\ claim' = claim
+              /\ UNCHANGED << inode, entry, pack, holds, clock, writes, gone, 
+                              past, latest, ops, key, id, indexed, held, known, 
+                              own, pending, places, fresh, before, todo, 
+                              victim, old, new, live, tell, seen, aside, made, 
+                              doomed, moved, target >>
 
 CompactRead(self) == /\ pc[self] = "CompactRead"
                      /\ IF \/ pack[old[self]] = 0
@@ -603,12 +611,12 @@ CompactRead(self) == /\ pc[self] = "CompactRead"
                                 /\ pc' = [pc EXCEPT ![self] = "Again"]
                            ELSE /\ pc' = [pc EXCEPT ![self] = "NewPack"]
                                 /\ claim' = claim
-                     /\ UNCHANGED << inode, entry, pack, claims, clock, writes, 
+                     /\ UNCHANGED << inode, entry, pack, holds, clock, writes, 
                                      gone, past, latest, ops, key, id, indexed, 
                                      held, known, own, pending, places, fresh, 
                                      before, todo, victim, old, new, live, 
-                                     tell, seen, aside, made, doomed, first, 
-                                     seenClaims, moved, target >>
+                                     tell, seen, aside, made, doomed, moved, 
+                                     target >>
 
 NewPack(self) == /\ pc[self] = "NewPack"
                  /\ new' = [new EXCEPT ![self] = live[self]]
@@ -619,11 +627,10 @@ NewPack(self) == /\ pc[self] = "NewPack"
                  /\ pending' = [pending EXCEPT ![self] = pending[self] \cup {new'[self]}]
                  /\ known' = [known EXCEPT ![self] = [c \in live[self] |-> new'[self]] @@ known[self]]
                  /\ pc' = [pc EXCEPT ![self] = "Repoint"]
-                 /\ UNCHANGED << inode, entry, claim, claims, writes, gone, 
+                 /\ UNCHANGED << inode, entry, claim, holds, writes, gone, 
                                  past, latest, ops, key, id, indexed, held, 
                                  places, fresh, before, todo, victim, old, 
-                                 live, tell, seen, aside, made, doomed, first, 
-                                 seenClaims, target >>
+                                 live, tell, seen, aside, made, doomed, target >>
 
 Repoint(self) == /\ pc[self] = "Repoint"
                  /\ IF tell[self] # {}
@@ -634,12 +641,11 @@ Repoint(self) == /\ pc[self] = "Repoint"
                                   ELSE /\ pc' = [pc EXCEPT ![self] = "Copy"]
                        ELSE /\ pc' = [pc EXCEPT ![self] = "Unclaim"]
                             /\ UNCHANGED << key, tell >>
-                 /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
+                 /\ UNCHANGED << inode, entry, pack, claim, holds, clock, 
                                  writes, gone, past, latest, ops, id, indexed, 
                                  held, known, own, pending, places, fresh, 
                                  before, todo, victim, old, new, live, seen, 
-                                 aside, made, doomed, first, seenClaims, moved, 
-                                 target >>
+                                 aside, made, doomed, moved, target >>
 
 Copy(self) == /\ pc[self] = "Copy"
               /\ IF entry[key[self]] = 0
@@ -651,11 +657,11 @@ Copy(self) == /\ pc[self] = "Copy"
                                         IF inode[entry[key[self]]].places[c] = old[self] THEN new[self] ELSE inode[entry[key[self]]].places[c]]])
                          /\ made' = [made EXCEPT ![self] = Len(inode')]
                          /\ pc' = [pc EXCEPT ![self] = "Aside"]
-              /\ UNCHANGED << entry, pack, claim, claims, clock, writes, gone, 
+              /\ UNCHANGED << entry, pack, claim, holds, clock, writes, gone, 
                               past, latest, ops, key, id, indexed, held, known, 
                               own, pending, places, fresh, before, todo, 
                               victim, old, new, live, tell, aside, doomed, 
-                              first, seenClaims, moved, target >>
+                              moved, target >>
 
 Aside(self) == /\ pc[self] = "Aside"
                /\ IF entry[key[self]] = 0
@@ -664,21 +670,21 @@ Aside(self) == /\ pc[self] = "Aside"
                      ELSE /\ aside' = [aside EXCEPT ![self] = entry[key[self]]]
                           /\ entry' = [entry EXCEPT ![key[self]] = 0]
                           /\ pc' = [pc EXCEPT ![self] = "Same"]
-               /\ UNCHANGED << inode, pack, claim, claims, clock, writes, gone, 
+               /\ UNCHANGED << inode, pack, claim, holds, clock, writes, gone, 
                                past, latest, ops, key, id, indexed, held, 
                                known, own, pending, places, fresh, before, 
                                todo, victim, old, new, live, tell, seen, made, 
-                               doomed, first, seenClaims, moved, target >>
+                               doomed, moved, target >>
 
 Same(self) == /\ pc[self] = "Same"
               /\ IF ~inode[aside[self]].whole \/ inode[aside[self]].payload # seen[self]
                     THEN /\ pc' = [pc EXCEPT ![self] = "PutBack"]
                     ELSE /\ pc' = [pc EXCEPT ![self] = "Link"]
-              /\ UNCHANGED << inode, entry, pack, claim, claims, clock, writes, 
+              /\ UNCHANGED << inode, entry, pack, claim, holds, clock, writes, 
                               gone, past, latest, ops, key, id, indexed, held, 
                               known, own, pending, places, fresh, before, todo, 
                               victim, old, new, live, tell, seen, aside, made, 
-                              doomed, first, seenClaims, moved, target >>
+                              doomed, moved, target >>
 
 PutBack(self) == /\ pc[self] = "PutBack"
                  /\ IF entry[key[self]] = 0
@@ -686,12 +692,11 @@ PutBack(self) == /\ pc[self] = "PutBack"
                        ELSE /\ TRUE
                             /\ entry' = entry
                  /\ pc' = [pc EXCEPT ![self] = "Repoint"]
-                 /\ UNCHANGED << inode, pack, claim, claims, clock, writes, 
+                 /\ UNCHANGED << inode, pack, claim, holds, clock, writes, 
                                  gone, past, latest, ops, key, id, indexed, 
                                  held, known, own, pending, places, fresh, 
                                  before, todo, victim, old, new, live, tell, 
-                                 seen, aside, made, doomed, first, seenClaims, 
-                                 moved, target >>
+                                 seen, aside, made, doomed, moved, target >>
 
 Link(self) == /\ pc[self] = "Link"
               /\ IF entry[key[self]] = 0
@@ -701,11 +706,11 @@ Link(self) == /\ pc[self] = "Link"
                     ELSE /\ TRUE
                          /\ UNCHANGED << entry, held, moved >>
               /\ pc' = [pc EXCEPT ![self] = "Repoint"]
-              /\ UNCHANGED << inode, pack, claim, claims, clock, writes, gone, 
+              /\ UNCHANGED << inode, pack, claim, holds, clock, writes, gone, 
                               past, latest, ops, key, id, indexed, known, own, 
                               pending, places, fresh, before, todo, victim, 
                               old, new, live, tell, seen, aside, made, doomed, 
-                              first, seenClaims, target >>
+                              target >>
 
 Unclaim(self) == /\ pc[self] = "Unclaim"
                  /\ pending' = [pending EXCEPT ![self] = pending[self] \ {new[self]}]
@@ -713,11 +718,11 @@ Unclaim(self) == /\ pc[self] = "Unclaim"
                  /\ todo' = [todo EXCEPT ![self] = IF moved[self] THEN {old[self]} ELSE {new[self]}]
                  /\ target' = [target EXCEPT ![self] = "Op"]
                  /\ pc' = [pc EXCEPT ![self] = "Drop"]
-                 /\ UNCHANGED << inode, entry, pack, claims, clock, writes, 
+                 /\ UNCHANGED << inode, entry, pack, holds, clock, writes, 
                                  gone, past, latest, ops, key, id, indexed, 
                                  held, known, own, places, fresh, before, 
                                  victim, old, new, live, tell, seen, aside, 
-                                 made, doomed, first, seenClaims, moved >>
+                                 made, doomed, moved >>
 
 FlushRead(self) == /\ pc[self] = "FlushRead"
                    /\ IF ~Readable(key[self])
@@ -725,12 +730,12 @@ FlushRead(self) == /\ pc[self] = "FlushRead"
                               /\ id' = id
                          ELSE /\ id' = [id EXCEPT ![self] = inode[entry[key[self]]].payload]
                               /\ pc' = [pc EXCEPT ![self] = "FlushOpen"]
-                   /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
+                   /\ UNCHANGED << inode, entry, pack, claim, holds, clock, 
                                    writes, gone, past, latest, ops, key, 
                                    indexed, held, known, own, pending, places, 
                                    fresh, before, todo, victim, old, new, live, 
-                                   tell, seen, aside, made, doomed, first, 
-                                   seenClaims, moved, target >>
+                                   tell, seen, aside, made, doomed, moved, 
+                                   target >>
 
 FlushOpen(self) == /\ pc[self] = "FlushOpen"
                    /\ IF entry[key[self]] = 0
@@ -738,55 +743,52 @@ FlushOpen(self) == /\ pc[self] = "FlushOpen"
                               /\ made' = made
                          ELSE /\ made' = [made EXCEPT ![self] = entry[key[self]]]
                               /\ pc' = [pc EXCEPT ![self] = "FlushCheck"]
-                   /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
+                   /\ UNCHANGED << inode, entry, pack, claim, holds, clock, 
                                    writes, gone, past, latest, ops, key, id, 
                                    indexed, held, known, own, pending, places, 
                                    fresh, before, todo, victim, old, new, live, 
-                                   tell, seen, aside, doomed, first, 
-                                   seenClaims, moved, target >>
+                                   tell, seen, aside, doomed, moved, target >>
 
 FlushCheck(self) == /\ pc[self] = "FlushCheck"
                     /\ IF ~inode[made[self]].whole \/ inode[made[self]].payload # id[self]
                           THEN /\ pc' = [pc EXCEPT ![self] = "Again"]
                           ELSE /\ pc' = [pc EXCEPT ![self] = "FlushWrite"]
-                    /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
+                    /\ UNCHANGED << inode, entry, pack, claim, holds, clock, 
                                     writes, gone, past, latest, ops, key, id, 
                                     indexed, held, known, own, pending, places, 
                                     fresh, before, todo, victim, old, new, 
                                     live, tell, seen, aside, made, doomed, 
-                                    first, seenClaims, moved, target >>
+                                    moved, target >>
 
 FlushWrite(self) == /\ pc[self] = "FlushWrite"
                     /\ inode' = [inode EXCEPT ![made[self]].meta = id[self]]
                     /\ pc' = [pc EXCEPT ![self] = "Again"]
-                    /\ UNCHANGED << entry, pack, claim, claims, clock, writes, 
+                    /\ UNCHANGED << entry, pack, claim, holds, clock, writes, 
                                     gone, past, latest, ops, key, id, indexed, 
                                     held, known, own, pending, places, fresh, 
                                     before, todo, victim, old, new, live, tell, 
-                                    seen, aside, made, doomed, first, 
-                                    seenClaims, moved, target >>
+                                    seen, aside, made, doomed, moved, target >>
 
 Again(self) == /\ pc[self] = "Again"
                /\ TRUE
                /\ pc' = [pc EXCEPT ![self] = "Op"]
-               /\ UNCHANGED << inode, entry, pack, claim, claims, clock, 
-                               writes, gone, past, latest, ops, key, id, 
-                               indexed, held, known, own, pending, places, 
-                               fresh, before, todo, victim, old, new, live, 
-                               tell, seen, aside, made, doomed, first, 
-                               seenClaims, moved, target >>
+               /\ UNCHANGED << inode, entry, pack, claim, holds, clock, writes, 
+                               gone, past, latest, ops, key, id, indexed, held, 
+                               known, own, pending, places, fresh, before, 
+                               todo, victim, old, new, live, tell, seen, aside, 
+                               made, doomed, moved, target >>
 
 proc(self) == Op(self) \/ Index(self) \/ Put(self) \/ Touch(self)
                  \/ Pack(self) \/ Create(self) \/ Header(self)
                  \/ Replace(self) \/ Commit(self) \/ Remove(self)
-                 \/ Unlink(self) \/ Wait(self) \/ Look(self) \/ Still(self)
-                 \/ Release(self) \/ Drop(self) \/ DropOne(self)
-                 \/ DropFile(self) \/ Compact(self) \/ CompactRead(self)
-                 \/ NewPack(self) \/ Repoint(self) \/ Copy(self)
-                 \/ Aside(self) \/ Same(self) \/ PutBack(self)
-                 \/ Link(self) \/ Unclaim(self) \/ FlushRead(self)
-                 \/ FlushOpen(self) \/ FlushCheck(self) \/ FlushWrite(self)
-                 \/ Again(self)
+                 \/ Unlink(self) \/ Hold(self) \/ Wait(self) \/ Look(self)
+                 \/ Unhold(self) \/ Release(self) \/ Drop(self)
+                 \/ DropOne(self) \/ DropFile(self) \/ Compact(self)
+                 \/ Give(self) \/ CompactRead(self) \/ NewPack(self)
+                 \/ Repoint(self) \/ Copy(self) \/ Aside(self)
+                 \/ Same(self) \/ PutBack(self) \/ Link(self)
+                 \/ Unclaim(self) \/ FlushRead(self) \/ FlushOpen(self)
+                 \/ FlushCheck(self) \/ FlushWrite(self) \/ Again(self)
 
 (* Allow infinite stuttering to prevent deadlock on termination. *)
 Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
@@ -806,7 +808,7 @@ Termination == <>(\A self \in ProcSet: pc[self] = "Done")
 (* under the same key.                                                       *)
 NeverBack == \A k \in Keys :
   Readable(k) /\ inode[entry[k]].payload \in gone =>
-    \E p \in Procs : key[p] = k /\ pc[p] \in {"Unlink", "Wait", "Look", "Still"}
+    \E p \in Procs : key[p] = k /\ pc[p] \in {"Unlink", "Hold", "Wait", "Look"}
 
 (* The two shapes the checks use: keys sharing a chunk, and keys with one each. *)
 NeedsShared == [x \in Keys |-> {x, "shared"}]

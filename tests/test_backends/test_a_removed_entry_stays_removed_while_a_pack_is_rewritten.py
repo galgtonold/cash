@@ -98,29 +98,22 @@ def test_a_removal_waits_for_a_claim_but_not_for_one_a_crash_left(tmp_path, monk
     assert backend.get("second") == (None, None)
 
 
-def test_a_rewrite_begun_after_the_wait_does_not_bring_the_entry_back(tmp_path, monkeypatch):
+def test_no_rewrite_begins_while_an_entry_is_being_removed(tmp_path, monkeypatch):
+    """The rewriter, a second process here a second backend, gives way to a
+    removal that has done its waiting, and rewrites again afterwards."""
     cache = tmp_path / "cache"
     _store_all(cache)
-    backend = FileBackend(str(cache), flush_interval=0)
-    path, kept = backend._get_path("second"), tmp_path / "kept"
-    os.link(path, kept)
-    claim = cache / "chunks" / "second.pack.claim"
-    real = backend.chunks.rewrites_done
-    calls = []
-
-    def put_back():
-        os.link(kept, path)
-        claim.unlink()
-
-    def rewrites_done():
-        since = real()
-        calls.append(since)
-        if len(calls) == 1:  # another process claims the pack, the entry aside
-            claim.touch()
-            threading.Timer(0.3, put_back).start()
-        return since
-
-    monkeypatch.setattr(backend.chunks, "rewrites_done", rewrites_done)
-    backend.delete("second")
-    assert len(calls) > 1
-    assert not claim.exists() and not os.path.exists(path)
+    remover, rewriter = (FileBackend(str(cache), flush_interval=0) for _ in range(2))
+    rewritten = []
+    monkeypatch.setattr(rewriter.chunks, "_rewrite", lambda name, *rest: rewritten.append(name) or 0)
+    rewriter.chunks.ensure_index()
+    packs = [p.name for p in (cache / "chunks").iterdir()]
+    # What its removal of "first" does, the pack then mostly dead.
+    rewriter.chunks.release(rewriter._stem("first"), None)
+    assert len(rewritten) == 1, "the pack was not worth a rewrite"
+    with remover.chunks.no_rewrites():
+        rewriter.chunks._compact(packs)
+        assert len(rewritten) == 1
+    rewriter.chunks._compact(packs)
+    assert len(rewritten) == 2
+    assert not list((cache / "chunks").glob("*.claim"))
