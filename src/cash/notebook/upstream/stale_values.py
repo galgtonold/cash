@@ -26,6 +26,7 @@ from ...analysis.mutation_effects import CellEffects
 from ...analysis.mutations import consumed_input_names
 from ...diagnostics import log_diagnostic, warn_diagnostic
 from ...exceptions import CashWarning
+from ...kept_state import cached_properties
 from ...value_hash import budgeted_hash
 from ...value_types import BUILTIN_NAMES
 from .._protocols import ShellProtocol
@@ -636,15 +637,7 @@ class StaleValueGuard:
                 )
                 broken_vars.add(var_name)
             return
-        if live_content == base_content or self._written_above(var_name, self._cells, self._cell_idx):
-            # Unchanged, or not changed by this cell: the last statement
-            # that wrote it is in a cell above, so this cell has not changed
-            # it since. Its content moved all the same when a statement read
-            # it (``lazy.total``, a ``functools.cached_property``, stores
-            # what it computed on the object), and the rebuild dropped that:
-            # ``lazy.items.append(6)`` then ran on a new ``Lazy`` and the
-            # next ``lazy.total`` computed again, where a plain run keeps
-            # the first answer.
+        if live_content == base_content or self._only_filled_caches_differ(live_value, base_content):
             return
         if not self._kept_for_partner_below(var_name, live_value):
             logger.debug(
@@ -656,6 +649,36 @@ class StaleValueGuard:
                 live_content[:8],
             )
             broken_vars.add(var_name)
+
+    def _only_filled_caches_differ(self, live_value: Any, base_content: str) -> bool:
+        """Whether *live_value* hashes to *base_content* without the
+        ``functools.cached_property`` values filled in its ``__dict__``.
+
+        Reading such a property stores what it computed on the object, so
+        ``s4 = {lazy.total}`` above ``lazy.items.append(6)`` moved ``lazy``'s
+        content, and the append's first run took it for its own earlier
+        one: ``lazy`` was rebuilt without the stored total, and the next
+        ``lazy.total`` computed it again where a plain run keeps the first
+        answer. Hashed as a twin of the object, of its class and holding
+        the rest of its ``__dict__``; a class the twin cannot be made of,
+        or one whose content is not its ``__dict__``, compares as before.
+        """
+        names = cached_properties(type(live_value))
+        if not names:
+            return False
+        try:
+            state = vars(live_value)
+        except TypeError:
+            return False
+        if not isinstance(state, dict) or not any(name in state for name in names):
+            return False
+        try:
+            twin = object.__new__(type(live_value))
+            vars(twin).update((key, value) for key, value in state.items() if key not in names)
+            digest = budgeted_hash(twin, self.compute_hash_fn, remember=False)
+        except Exception:  # noqa: BLE001 - fails closed: compared as before, so it is rebuilt
+            return False
+        return digest == base_content
 
     def _keep_shared_own_writes(
         self, names: set[str], broken_vars: set[str], virtual_lineage: dict[str, str] | None
