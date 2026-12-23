@@ -82,3 +82,17 @@ def test_a_finding_is_made_smaller_while_it_fails():
 
     small = shrink(program, fails, 2, seconds=10)
     assert [c for c, _ in small.cells] == ["c7"] and small.steps == [["all"]]
+
+
+def test_a_newer_answer_than_a_memo_gives_is_kept_apart(tmp_path):
+    """In the second process a hit skips the call that fills the memo, so
+    the call after the change of BASE sees the new value: NEWER, not WRONG."""
+    source = (
+        "import cash, functools\nBASE = 1\n@functools.lru_cache\ndef memo(x):\n    return x + BASE\n"
+        "@cash.cache\ndef f(x):\n    return memo(x)"
+    )
+    changed = 'BASE = 5\nprint("f", f(1))'
+    steps = [["all"], ["edit", "c", changed], ["all"]]
+    program = Program([("a", source), ("b", 'print("f", f(1))'), ("c", "")], {}, steps, 0)
+    found = ScriptJudge(str(tmp_path), real=True).check(program)
+    assert [(d.verdict, d.step, d.where, d.cash, d.top) for d in found] == [("NEWER", 2, "line 2", "f 6", "f 2")]
