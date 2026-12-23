@@ -110,6 +110,8 @@ __all__ = [
 CHUNK_MIN_BYTES = LEAF_BYTES
 #: An unheld chunk this old is left over (see the module docstring).
 ORPHAN_CHUNK_AGE = 3600.0
+#: Seconds a removal waits for another process's rewrite of a pack.
+REWRITE_LIMIT = 10.0
 #: The crc32 after a chunk's bytes.
 TRAILER = 4
 #: A chunk at least this big is mapped rather than read, as an entry is.
@@ -336,6 +338,13 @@ def _swap_if_same(path: str, new: str, identity: tuple, directory: str) -> None:
                 pass
 
 
+def _younger_than(path: str, seconds: float) -> bool:
+    try:
+        return os.stat(path).st_mtime > time.time() - seconds
+    except OSError:
+        return False
+
+
 def _link_if_absent(src: str, dst: str) -> bool:
     """Hard-link *src* at *dst* unless something is there; False if it was."""
     try:
@@ -450,6 +459,8 @@ class ChunkStore:
         self.indexed = False
         #: When the folder was read (ns); 0 before.
         self._indexed_at = 0
+        #: The folder's mtime when it held no claim (`wait_for_rewrites`).
+        self._claim_free = 0
 
     def after_fork(self) -> None:
         self.lock = threading.Lock()
@@ -937,6 +948,34 @@ class ChunkStore:
             except OSError:
                 pass
         return None
+
+    def wait_for_rewrites(self) -> None:
+        """Return once no other process is rewriting a pack. One takes each
+        entry aside for a moment and puts it back (`_swap_if_same`), so an
+        entry removed in that moment is there again afterwards: a removal
+        that has to hold looks once more after this (`FileBackend.delete`).
+
+        A claim older than `REWRITE_LIMIT` is a crashed process's, or not
+        worth waiting for."""
+        limit = time.monotonic() + REWRITE_LIMIT
+        with self._untracked():
+            while True:
+                try:
+                    changed = os.stat(self.dir).st_mtime_ns
+                    if changed == self._claim_free:
+                        return  # nothing came or went since there was no claim
+                    now = time.time()
+                    with os.scandir(self.dir) as found:
+                        claims = [e.path for e in found if e.name.endswith(CLAIM_SUFFIX)]
+                except OSError:
+                    return  # no chunks at all
+                if not claims and now - changed / 1e9 > 1:
+                    # Not just after a change: one within the same tick of the
+                    # file system's clock would not show.
+                    self._claim_free = changed
+                if not any(_younger_than(path, REWRITE_LIMIT) for path in claims) or time.monotonic() > limit:
+                    return
+                time.sleep(0.005)
 
     def _rewrite(
         self, name: str, new_name: str, members: list[bytes], live: dict[bytes, Place], holders: set[str]

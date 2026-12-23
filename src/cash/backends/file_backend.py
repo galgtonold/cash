@@ -1239,7 +1239,13 @@ class FileBackend(CacheBackend):
         # Drain any pending write for this key — otherwise the write
         # could fire after the delete and leave a ghost entry.
         self._writes.drain(key)
-        self.evictor.remove_path(self._get_path(key), key)
+        path = self._get_path(key)
+        self.evictor.remove_path(path, key)
+        # Another process rewriting a pack may have had the entry aside, and
+        # put it back. An eviction does not look again: there it does no harm.
+        self.chunks.wait_for_rewrites()
+        if os.path.exists(path):
+            self.evictor.remove_path(path, key)
 
     def disk_budget(self) -> Any:
         """This folder's cap and where it comes from (`FileEvictor.budget`)."""
