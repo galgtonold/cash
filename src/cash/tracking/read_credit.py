@@ -16,7 +16,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from cash._memo import READ_PATHS, SOURCE_FILES, LruMemo
-from cash._paths import is_remote_url, normalize_path
+from cash._paths import CELL_NAME_PREFIX, is_remote_url, normalize_path
 from cash.install_paths import is_user_path
 from cash.tracking import io_watch
 from cash.tracking.read_classification import is_cash_internal, is_pseudo_fs, regular_file_stat
@@ -208,7 +208,9 @@ def _frame_kind_now(filename: str) -> str:
         else "cash"
         if filename and os.path.normcase(filename).startswith(_CASH_PACKAGE_DIR)
         else "user"
-        if is_user_path(filename)
+        # A notebook cell's code is the user's own, compiled under a name
+        # that is no file: a memo a cell filled is checked as one in a script.
+        if filename.startswith(CELL_NAME_PREFIX) or is_user_path(filename)
         else "other"
     )
 
