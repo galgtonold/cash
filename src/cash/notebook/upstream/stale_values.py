@@ -636,7 +636,17 @@ class StaleValueGuard:
                 )
                 broken_vars.add(var_name)
             return
-        if live_content != base_content and not self._kept_for_partner_below(var_name, live_value):
+        if live_content == base_content or self._written_above(var_name, self._cells, self._cell_idx):
+            # Unchanged, or not changed by this cell: the last statement
+            # that wrote it is in a cell above, so this cell has not changed
+            # it since. Its content moved all the same when a statement read
+            # it (``lazy.total``, a ``functools.cached_property``, stores
+            # what it computed on the object), and the rebuild dropped that:
+            # ``lazy.items.append(6)`` then ran on a new ``Lazy`` and the
+            # next ``lazy.total`` computed again, where a plain run keeps
+            # the first answer.
+            return
+        if not self._kept_for_partner_below(var_name, live_value):
             logger.debug(
                 "[UPSTREAM_DEBUG] no-lineage in-place mutation '%s' holds its own prior "
                 "output on re-run (cell-entry base content %s but live %s); marking "
