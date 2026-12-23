@@ -65,15 +65,18 @@ def test_a_header_read_between_is_read_again_too(cash_magics, log_file):
 
 def test_a_file_no_cell_opens_is_not_read_again(cash_magics, log_file):
     """No statement of the notebook opens ``f``: cash cannot hand the read
-    the file as a run from the top does, so it re-runs nothing and the cell
-    runs as written, on the lines in memory (the driver raises what the
-    kernel would run the cell past)."""
+    the file as a run from the top does, so when the cell is run again it
+    re-runs nothing and the cell runs as written, on the lines in memory
+    (the driver raises what the kernel would run the cell past). Its first
+    run reads the ``lines`` the cell above left, and needs nothing re-run."""
     from cash.notebook.upstream.replay import UpstreamRepairGap
 
     ns = cash_magics.shell.user_ns
     ns["f"] = open("log.txt", encoding="utf-8")  # read by the cells below
     cells = ["lines = f.readlines()", "lines2 = list(lines)\nlines = lines2", "n = len(lines)"]
     run_cash_cell(cash_magics, cells[0], cells=cells)
+    run_cash_cell(cash_magics, cells[1], cells=cells)
+    assert len(ns["lines"]) == 50
     with pytest.raises(UpstreamRepairGap, match="already read"):
         run_cash_cell(cash_magics, cells[1], cells=cells)
     assert len(ns["lines"]) == 50

@@ -190,9 +190,16 @@ class StaleValueGuard:
             # lineage-base and content-base signals below are BOTH fooled. The
             # staleness is lineage-invisible, so force the reset from the static
             # detector: mark broken and let the producers restore the cell-entry
-            # base. On ``run_all`` the producers re-run to the same base first, so
-            # this only adds a cheap redundant restore there.
+            # base. Only when the cell itself last wrote the name: when the
+            # statement that did is in a cell above, the live value is what
+            # that cell left, the one this cell starts from on a run from
+            # the top. Rebuilding it there re-ran a producer no entry could
+            # restore (``i = logged(1)`` above ``print(i); i = 5``), so its
+            # effect happened twice and a producer reading a value changed
+            # since (``CFG.append(i)`` between) answered differently.
             if var_name in effects.crossref_reassigned:
+                if self._written_above(var_name, notebook_cells, current_cell_idx):
+                    continue
                 # Not a module: its producers make it again empty, without
                 # the ``m.v = ...`` cells set on it, which are no writes of
                 # ``m`` (``m, k = k, m`` raised where plain Python swaps).
@@ -239,6 +246,7 @@ class StaleValueGuard:
                     live_value,
                     broken_vars,
                     upstream_inplace_mutated,
+                    virtual_lineage,
                 )
                 continue
             if var_name not in reassigned:
@@ -288,6 +296,7 @@ class StaleValueGuard:
                             live_value,
                             broken_vars,
                             upstream_inplace_mutated,
+                            virtual_lineage,
                         )
                     trace_event("force_reset", var=var_name, broke=(var_name in broken_vars and not before))
                 continue
@@ -546,6 +555,7 @@ class StaleValueGuard:
         live_value: Any,
         broken_vars: set[str],
         upstream_inplace_mutated: set[str] | None = None,
+        virtual_lineage: dict[str, str] | None = None,
     ) -> None:
         """Mark a no-lineage self-modifying input broken if its live value is stale.
 
@@ -587,6 +597,14 @@ class StaleValueGuard:
             base_lineage = None
         if base_lineage is not None:
             current_lineage = self.tracking_state.variable_lineage.get(var_name)
+            if virtual_lineage is not None and current_lineage == virtual_lineage.get(var_name):
+                # The lineage the cells above leave it with: what this cell
+                # starts from on a run from the top, not its own last output,
+                # whose write would have moved the lineage on. Its text
+                # alone cannot tell: two cells holding ``lib.FACTOR = i``
+                # took the second's first run for a re-run of the first, and
+                # the producers ran again (``i = lib.note([1])`` twice).
+                return
             if current_lineage is not None and current_lineage != base_lineage:
                 if self._kept_for_partner_below(var_name, live_value):
                     return
