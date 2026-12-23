@@ -56,10 +56,10 @@ change the results they get. Each run must print what it prints when
 Whether a result is the same object as an argument is not compared: a hit
 gives a copy, and cash says so (CACHE-RESULT-SHARED).
 
-**`memo` and `memo_file` need a second look.** When a hit skips the call that
-would have filled an `lru_cache`, a later call can read the newer value where
-plain Python still has the older one in the memo. That is no error of cash's.
-`--without memo,memo_file` leaves them out.
+When a hit skips the call that would have filled an `lru_cache`, a later call
+can read the newer value where plain Python still has the older one in the
+memo. That is no error of cash's. A script is judged NEWER, not WRONG, when
+all that differs is what the script prints without its own memos.
 
 ## Reading a finding
 

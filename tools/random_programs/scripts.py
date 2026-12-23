@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import os
 import random
 import re
@@ -28,6 +29,9 @@ from tools.random_programs.program import Program, apply
 __all__ = ["ScriptJudge", "draw_script"]
 
 TIMEOUT = 60
+
+_MEMO = "@functools.lru_cache"
+_NO_MEMO = "@(lambda f: setattr(f, 'cache_clear', lambda: None) or f)"
 
 #: ``show`` prints a call's result and its arguments afterwards, both with
 #: what ``repr`` leaves out: a type, a dtype, what is one object. Not whether
@@ -422,21 +426,35 @@ class ScriptJudge:
         return shown
 
     def check(self, program: Program) -> list[Difference]:
-        """The first line in which each process with cash prints something else."""
+        """The first line in which each process with cash prints something else.
+        NEWER where all it prints instead is what the script prints without
+        its own ``lru_cache``: a hit skipped the call that would have filled
+        the memo, which later served plain Python an older value."""
         ran = [n for n, step in enumerate(program.steps) if step[0] == "all"]
         plain = self._play(program, False)
         try:
             cash = self._play(program, True)
         except BrokenProgram as exc:
             return [Difference("DIED", ran[0], "", "process", str(exc), "", "", ())]
+        fresh = plain
+        if any(mine != right for (right, _), (mine, _) in zip(plain, cash)):
+            bare = [(cell, source.replace(_MEMO, _NO_MEMO)) for cell, source in program.cells]
+            steps = [[*step[:-1], step[-1].replace(_MEMO, _NO_MEMO)] for step in program.steps]
+            fresh = self._play(Program(bare, program.files, steps, program.seed), False)
         found = []
-        for step, (right, _), (mine, codes) in zip(ran, plain, cash):
-            for number in range(max(len(right), len(mine))):
-                a = mine[number] if number < len(mine) else "<nothing>"
-                b = right[number] if number < len(right) else "<nothing>"
+        for step, (right, _), (newer, _), (mine, codes) in zip(ran, plain, fresh, cash):
+            newest = None
+            for number, (a, b, c) in enumerate(itertools.zip_longest(mine, right, newer, fillvalue="<nothing>")):
                 if a != b:
-                    found.append(Difference("WRONG", step, b.split(" ")[0], f"line {number + 1}", a, b, b, codes))
-                    break
+                    difference = Difference(
+                        "NEWER" if a == c else "WRONG", step, b.split(" ")[0], f"line {number + 1}", a, b, b, codes
+                    )
+                    if a != c:
+                        found.append(difference)
+                        break
+                    newest = newest or difference
+            else:
+                found += [newest] if newest else []
         return found
 
 

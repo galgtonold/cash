@@ -44,7 +44,7 @@ def _repaired(program: Program, judge: Judge) -> Program:
 
 
 def _worst(found: list[Difference]) -> Difference | None:
-    ranked = sorted(found, key=lambda d: {"DIED": 0, "WRONG": 0, "WARNED": 1, "AS-CLICKED": 2}[d.verdict])
+    ranked = sorted(found, key=lambda d: {"DIED": 0, "WRONG": 0, "WARNED": 1, "NEWER": 1, "AS-CLICKED": 2}[d.verdict])
     return ranked[0] if ranked else None
 
 
@@ -169,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.json:
                     with args.json.open("a", encoding="utf-8") as handle:
                         handle.write(json.dumps(result) + "\n")
-                if result["verdict"] not in ("OK", "BROKEN", "WARNED", "AS-CLICKED"):
+                if result["verdict"] not in ("OK", "BROKEN", "WARNED", "NEWER", "AS-CLICKED"):
                     failed.append(result)
                     print(report(result), flush=True)
                 elif args.show:
