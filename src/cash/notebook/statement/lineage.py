@@ -456,6 +456,8 @@ class StatementLineageBuilder:
                     [function_identity(h) for name, h in input_lineage_map.items() if name not in body_only],
                     func_component,
                     user_ns,
+                    tracking_state,
+                    cache_key,
                 )
             self._record_output(
                 tracking_state,

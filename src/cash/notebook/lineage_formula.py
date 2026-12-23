@@ -812,18 +812,27 @@ def note_function_identity(
     def_time_lineages: Iterable[str],
     func_component: str,
     user_ns: Mapping[str, Any] | None,
+    tracking_state: Any = None,
+    cache_key: str | None = None,
 ) -> None:
     """Record the identity (`function_identity`) of the function the ``def``
     statement *code* bound with *lineage*. *def_time_lineages* are the input
     lineages less those of `call_time_reads`. Both engines call this, with
-    the same ingredients, wherever they give a ``def`` its lineage."""
+    the same ingredients, wherever they give a ``def`` its lineage.
+
+    The environment it reads is what the ``def``'s key *cache_key* folded
+    (`recorded_environment`), not the live value: the simulation runs where
+    the environment holds what the whole notebook left in it, and a
+    setting a cell below made (``os.environ["MODE"] = "6"``) gave the
+    function another identity there, so ``l3 = [mode()]`` above the setting
+    missed and ran again with the new value."""
     identity = output_lineage(
         source_hash,
         def_time_lineages,
         "",
         func_component,
         "",
-        ":defn" + statement_environment_component(code, user_ns),
+        ":defn" + recorded_environment(tracking_state, cache_key, code, user_ns),
     )
     if identity != lineage:
         _FUNCTION_IDENTITIES[lineage] = identity
@@ -1348,6 +1357,22 @@ def statement_environment_component(code: str, user_ns: Mapping[str, Any] | None
     """
     reads = statement_environment_reads(code, user_ns)
     return environment_component(reads) if reads else ""
+
+
+def recorded_environment(
+    tracking_state: Any, cache_key: str | None, code: str, user_ns: Mapping[str, Any] | None
+) -> str:
+    """The environment component the key *cache_key* of the statement
+    *code* folded (``ReadRecord.environment_by_key``): the runtime's live
+    read for its own key, the recorded value the simulation's key took
+    where the notebook itself changed it. A key nothing recorded reads the
+    environment now (`statement_environment_component`)."""
+    reads = attribute_or(tracking_state, "reads", None)
+    if cache_key and reads is not None:
+        by_key = attribute_or(reads, "by_key", None)
+        if by_key and cache_key in by_key:
+            return attribute_or(reads, "environment_by_key", {}).get(cache_key, "")
+    return statement_environment_component(code, user_ns)
 
 
 def statement_module_data(code: str, user_ns: Mapping[str, Any] | None) -> str:

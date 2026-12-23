@@ -82,3 +82,23 @@ def test_a_change_from_outside_is_seen(nb_runner, var):
     nb_runner.peek(f"__import__('os').environ.__setitem__('{var}', 'z')")
     nb_runner.run_cell(4)
     assert nb_runner.peek("u") == "'zNone!'", nb_runner.get_raw_output(4)
+
+
+def test_a_setting_below_a_notebook_function_reading_it(nb_runner, var):
+    """The read inside a function of the notebook, defined with the first
+    setting: the function's identity, in every key that names it, read the
+    environment live, so the check before the last cell ran the reader
+    again with ``6`` on the first Run All."""
+    cells = [
+        f"import os\nos.environ['{var}'] = '2'\ndef mode():\n    return int(os.environ['{var}'])",
+        "t = [mode()]",
+        f"os.environ['{var}'] = str(6)",
+        "print('T', t)",
+    ]
+    nb_runner.create_notebook(cells)
+    nb_runner.start_kernel()
+    nb_runner.run_all()
+    assert "T [2]" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+    nb_runner.run_all()
+    assert "T [2]" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+    assert nb_runner.peek("t") == "[2]"
