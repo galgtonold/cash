@@ -42,7 +42,8 @@ A chunk of a pack that fails its check makes the entries holding it misses,
 and they are removed (`ChunkStore.damaged`); the pack stays, with every
 other entry's chunks in it. A pack whose holders have let go of more than a
 third of it is rewritten without those bytes (`ChunkStore._compact`), by one
-process at a time (``<pack>.claim``).
+process at a time (``<pack>.claim``), and by none while an entry is being
+removed (`ChunkStore.no_rewrites`).
 
 Who holds a chunk
 -----------------
@@ -67,6 +68,7 @@ finds it unheld and older than `ORPHAN_CHUNK_AGE`.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import mmap
@@ -75,7 +77,7 @@ import sys
 import threading
 import time
 import zlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from .._paths import replace_with_retry
@@ -96,7 +98,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CHUNK_MIN_BYTES",
-    "REWRITE_LIMIT",
     "ChunkError",
     "ChunkStore",
     "DamagedChunk",
@@ -113,6 +114,8 @@ CHUNK_MIN_BYTES = LEAF_BYTES
 ORPHAN_CHUNK_AGE = 3600.0
 #: Seconds a removal waits for another process's rewrite of a pack.
 REWRITE_LIMIT = 10.0
+#: Ends as a claim does, so that what sweeps those takes one left by a crash.
+HOLD_SUFFIX = ".hold" + CLAIM_SUFFIX
 #: The crc32 after a chunk's bytes.
 TRAILER = 4
 #: A chunk at least this big is mapped rather than read, as an entry is.
@@ -460,8 +463,6 @@ class ChunkStore:
         self.indexed = False
         #: When the folder was read (ns); 0 before.
         self._indexed_at = 0
-        #: The folder's mtime when it held no claim (`wait_for_rewrites`).
-        self._claim_free = 0
 
     def after_fork(self) -> None:
         self.lock = threading.Lock()
@@ -922,6 +923,8 @@ class ChunkStore:
         if claim is None:
             return 0  # another process is rewriting it
         try:
+            if self._claims(held=True):
+                return 0  # an entry is being removed: left for the next time
             return self._rewrite(name, new_name, members, live, holders)
         finally:
             with self._untracked():
@@ -950,42 +953,49 @@ class ChunkStore:
                 pass
         return None
 
-    def rewrites_done(self) -> int:
-        """Wait until no other process is rewriting a pack, and return the
-        folder's mtime from then: while it stays the same, none has begun.
+    @contextlib.contextmanager
+    def no_rewrites(self) -> Iterator[None]:
+        """No other process rewrites a pack inside this block.
 
         A rewrite takes each entry aside for a moment and puts it back
         (`_swap_if_same`), so an entry removed in that moment is there again
-        afterwards (`FileBackend.delete`). A claim older than `REWRITE_LIMIT`
-        is a crashed process's, or not worth waiting for. 0 when there is no
-        folder."""
-        limit = time.monotonic() + REWRITE_LIMIT
+        afterwards (`FileBackend.delete`). This puts a ``.hold.claim`` in the
+        folder, then waits for the claims there. A rewrite makes its claim,
+        then looks for holds (`_compact_one`): whichever comes second sees
+        the other, whatever the file system's clock. A claim older than
+        `REWRITE_LIMIT` is a crashed process's, or not worth waiting for."""
+        hold = self._path(f"{os.getpid()}-{os.urandom(8).hex()}{HOLD_SUFFIX}")
         with self._untracked():
-            while True:
-                try:
-                    changed = os.stat(self.dir).st_mtime_ns
-                    if changed == self._claim_free:
-                        return changed
-                    now = time.time()
-                    with os.scandir(self.dir) as found:
-                        claims = [e.path for e in found if e.name.endswith(CLAIM_SUFFIX)]
-                except OSError:
-                    return 0
-                if not claims and now - changed / 1e9 > 1:
-                    # Not just after a change: one within the same tick of the
-                    # file system's clock would not show.
-                    self._claim_free = changed
-                if not any(_younger_than(path, REWRITE_LIMIT) for path in claims) or time.monotonic() > limit:
-                    return changed
+            try:
+                os.close(os.open(hold, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            except FileNotFoundError:
+                yield  # no chunks, so no packs to rewrite
+                return
+            except OSError:
+                logger.debug("could not hold off pack rewrites with %s", hold, exc_info=True)
+            limit = time.monotonic() + REWRITE_LIMIT
+            while self._claims(held=False) and time.monotonic() < limit:
                 time.sleep(0.005)
-
-    def changed_since(self, mtime: int) -> bool:
-        """Whether a file came or went since `rewrites_done` said *mtime*."""
         try:
+            yield
+        finally:
             with self._untracked():
-                return os.stat(self.dir).st_mtime_ns != mtime
+                try:
+                    os.remove(hold)
+                except OSError:
+                    logger.debug("could not remove %s", hold, exc_info=True)
+
+    def _claims(self, held: bool) -> bool:
+        """Whether a process is rewriting a pack or, *held*, one keeps the
+        others from it (`no_rewrites`). Not one that has crashed."""
+        try:
+            with self._untracked(), os.scandir(self.dir) as found:
+                paths = [
+                    e.path for e in found if e.name.endswith(CLAIM_SUFFIX) and e.name.endswith(HOLD_SUFFIX) == held
+                ]
         except OSError:
             return False
+        return any(_younger_than(path, REWRITE_LIMIT) for path in paths)
 
     def _rewrite(
         self, name: str, new_name: str, members: list[bytes], live: dict[bytes, Place], holders: set[str]
