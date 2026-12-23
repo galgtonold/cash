@@ -10,9 +10,9 @@ and the check that catches a cell run again over its own last change took
 the append to have run already. It rebuilt ``lazy`` without the stored
 total, and the next read computed it again over ``[1, 6]``.
 
-That check now leaves a value alone when the last statement that wrote it
-is in a cell above: this cell has not changed it since. Run on its own
-again, the cell still starts from what the cells above give.
+That check now compares the object without the cached values filled in
+it. Run on its own again, the cell still starts from what the cells above
+give.
 """
 
 from tests._cell_driver import run_cash_cell
