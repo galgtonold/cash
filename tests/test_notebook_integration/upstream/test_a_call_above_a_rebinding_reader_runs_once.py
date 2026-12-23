@@ -34,7 +34,7 @@ def test_a_file_the_call_writes_is_written_once(nb_runner, tmp_path):
 
     nb_runner.run_all()
 
-    assert path.read_text() == "x"
+    assert path.read_text(encoding="utf-8") == "x"
 
 
 def test_two_cells_making_the_same_change_run_the_call_once(nb_runner):

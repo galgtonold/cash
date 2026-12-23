@@ -24,7 +24,7 @@ CELLS = ["import lib_note_twice as lib", "i = lib.note([1])", "lib.FACTOR = i", 
 
 @pytest.fixture
 def lib_module(tmp_path, monkeypatch):
-    (tmp_path / "lib_note_twice.py").write_text(LIB)
+    (tmp_path / "lib_note_twice.py").write_text(LIB, encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     yield
     sys.modules.pop("lib_note_twice", None)
