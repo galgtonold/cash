@@ -106,12 +106,12 @@ class Kernel:
 
 def preload(with_cash: bool) -> None:
     """Import what every kernel needs, once, before the first fork."""
-    import IPython.core.interactiveshell  # noqa: F401
-    import numpy  # noqa: F401
-    import pandas  # noqa: F401
+    import IPython.core.interactiveshell  # noqa: F401 - imported once before the fork, for its cost
+    import numpy  # noqa: F401 - imported once before the fork, for its cost
+    import pandas  # noqa: F401 - imported once before the fork, for its cost
 
     if with_cash:
-        import cash.notebook.ipython.magics  # noqa: F401
+        import cash.notebook.ipython.magics  # noqa: F401 - imported once before the fork, for its cost
 
 
 def _serve(pipe: Connection, work: str, notebook: str, config: str | None) -> None:
