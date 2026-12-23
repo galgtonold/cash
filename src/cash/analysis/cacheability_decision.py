@@ -531,12 +531,23 @@ def _helper_ambient_reasons(code: str, user_ns: Mapping[str, Any]) -> list[str]:
                 f"the cache key, so a cached result would return the first one on every run: "
                 f"the statement runs every time instead."
             ),
-            fix=(
-                "pass the value in (stamp(x, now=time.time())) so the call can be cached, "
-                "or mark the line `# @cash:assume-safe` to cache the first value on purpose."
-            ),
+            fix=_ambient_fix(read),
         )
     return reasons
+
+
+def _ambient_fix(read: str) -> str:
+    """The fix for KEY-AMBIENT-READ, with an example of the read it names:
+    a clock example told a statement reading the environment nothing."""
+    waive = "or mark the line `# @cash:assume-safe` to cache the first value on purpose."
+    if read.startswith(UNSEEN_SOURCE_READ):
+        return f"define the function with `def` in a cell or a module, so cash can read what it reads, {waive}"
+    if "environ" in read or "getenv" in read:
+        return (
+            'read each variable by its name (os.environ.get("NAME")), or pass the values in '
+            f'as arguments (run(cfg=os.environ.get("CFG"))), so the call can be cached, {waive}'
+        )
+    return f"pass the value in as an argument (stamp(x, now=time.time())) so the call can be cached, {waive}"
 
 
 def unreadable_called(code: str, user_ns: Mapping[str, Any]) -> bool:

@@ -84,3 +84,23 @@ def test_assume_safe_keeps_the_first_value(full_warning_text, cash_magics):
     values, found = _run_twice(cash_magics, [_STAMP], "s = stamp(1)  # @cash:assume-safe")
     assert values[0] == values[1]
     assert found == []
+
+
+_SETTINGS = "import os\ndef settings(x):\n    return x, len(dict(os.environ))"
+
+
+@pytest.mark.parametrize(
+    ("cells", "statement", "example"),
+    [
+        ([_STAMP], "s = stamp(1)", "stamp(x, now=time.time())"),
+        ([_SETTINGS], "s = settings(1)", 'os.environ.get("NAME")'),
+    ],
+    ids=["clock", "environment"],
+)
+def test_the_fix_shows_the_read_it_names(full_warning_text, cash_magics, cells, statement, example):
+    """A read of the environment was told to pass in the clock."""
+    _, found = _run_twice(cash_magics, cells, statement)
+    assert len(found) == 1, found
+    assert example in found[0]
+    other = "stamp(x, now=time.time())" if example.startswith("os.") else "os.environ.get"
+    assert other not in found[0]
