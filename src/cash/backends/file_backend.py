@@ -41,7 +41,7 @@ from .cache_dir import (
     warn_unusable,
     write_all,
 )
-from .chunk_store import CHUNK_MIN_BYTES, ChunkStore, DamagedChunk, as_bytes, digests
+from .chunk_store import CHUNK_MIN_BYTES, REWRITE_LIMIT, ChunkStore, DamagedChunk, as_bytes, digests
 from .entry_format import (
     CHUNKS_FIELD,
     ENTRY_SUFFIX,
@@ -1242,10 +1242,15 @@ class FileBackend(CacheBackend):
         path = self._get_path(key)
         self.evictor.remove_path(path, key)
         # Another process rewriting a pack may have had the entry aside, and
-        # put it back. An eviction does not look again: there it does no harm.
-        self.chunks.wait_for_rewrites()
-        if os.path.exists(path):
-            self.evictor.remove_path(path, key)
+        # put it back: gone is gone only when no rewrite was under way while
+        # this looked. An eviction does not look: there it does no harm.
+        limit = time.monotonic() + REWRITE_LIMIT
+        while time.monotonic() < limit:
+            since = self.chunks.rewrites_done()
+            if os.path.exists(path):
+                self.evictor.remove_path(path, key)
+            elif not self.chunks.changed_since(since):
+                return
 
     def disk_budget(self) -> Any:
         """This folder's cap and where it comes from (`FileEvictor.budget`)."""

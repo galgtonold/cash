@@ -96,3 +96,31 @@ def test_a_removal_waits_for_a_claim_but_not_for_one_a_crash_left(tmp_path, monk
     backend.delete("second")
     assert waits == [1], "waited for a process long dead"
     assert backend.get("second") == (None, None)
+
+
+def test_a_rewrite_begun_after_the_wait_does_not_bring_the_entry_back(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    _store_all(cache)
+    backend = FileBackend(str(cache), flush_interval=0)
+    path, kept = backend._get_path("second"), tmp_path / "kept"
+    os.link(path, kept)
+    claim = cache / "chunks" / "second.pack.claim"
+    real = backend.chunks.rewrites_done
+    calls = []
+
+    def put_back():
+        os.link(kept, path)
+        claim.unlink()
+
+    def rewrites_done():
+        since = real()
+        calls.append(since)
+        if len(calls) == 1:  # another process claims the pack, the entry aside
+            claim.touch()
+            threading.Timer(0.3, put_back).start()
+        return since
+
+    monkeypatch.setattr(backend.chunks, "rewrites_done", rewrites_done)
+    backend.delete("second")
+    assert len(calls) > 1
+    assert not claim.exists() and not os.path.exists(path)

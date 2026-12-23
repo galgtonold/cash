@@ -26,21 +26,30 @@ After an edit of the algorithm, translate it first:
 ## What it says
 
 Each check has two processes, two keys that share a chunk, and one operation
-per process. It takes about ten seconds.
+per process, and takes seconds. `removal_waits_twice.cfg` has two writes or
+removals per process: 49 million states, ten minutes with `-workers 3`.
 
 | Config | Checks | Result |
 |---|---|---|
 | `now.cfg` | a value is never served with another write's metadata | holds |
 | `removal.cfg` | a removed entry does not come back, when a removal does not wait | fails |
-| `removal_waits.cfg` | both, as the code does it: a removal waits for the rewrites under way and then removes once more | holds |
+| `removal_waits.cfg` | both, as the code does it: a removal waits for the rewrites under way and looks again | holds |
+| `removal_waits_twice.cfg` | the same, with two operations per process | holds |
 | `lost.cfg` | what was stored can be read | fails, and costs only a recomputation |
 
 **A removal has to wait.** A process rewriting a pack takes an entry
 away for a moment (`_swap_if_same`). A removal in another process in that
 moment finds no file, and then the entry is put back. So
-`FileBackend.delete` waits until no pack is claimed and looks once more.
-Waiting only when there was no file is not enough: another process may have
-written the entry again meanwhile.
+`FileBackend.delete` waits until no pack is claimed, looks again, and is done
+only if no rewrite has begun since the wait. Two simpler rules fail:
+
+- Waiting only when there was no file. Another process may have written the
+  entry again while the old one was aside.
+- Looking once more after the wait. A second rewrite can begin and end around
+  that look. Only the check with two operations per process shows this.
+
+An older value of an entry can come back over a newer one that another
+process wrote (not checked). Both are answers under the same key.
 
 **A stored entry can lose its pack.** A process that reads the folder after
 another has touched a pack, but before that one's entry is there, takes the
@@ -56,5 +65,5 @@ pack for unused. The entry is then a miss, never a wrong value.
   pack that is gone or changed is a miss.
 - `clear()`, which removes the chunk folder too, file systems without hard
   links, and Windows, where an open file cannot be removed.
-- File times are taken to be exact and to grow with every touch. A file
-  system with coarse times is not covered.
+- File times are taken to be exact and to grow with every touch, those of the
+  packs' folder too. A file system with coarse times is not covered.

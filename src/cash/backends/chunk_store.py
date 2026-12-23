@@ -96,6 +96,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CHUNK_MIN_BYTES",
+    "REWRITE_LIMIT",
     "ChunkError",
     "ChunkStore",
     "DamagedChunk",
@@ -949,33 +950,42 @@ class ChunkStore:
                 pass
         return None
 
-    def wait_for_rewrites(self) -> None:
-        """Return once no other process is rewriting a pack. One takes each
-        entry aside for a moment and puts it back (`_swap_if_same`), so an
-        entry removed in that moment is there again afterwards: a removal
-        that has to hold looks once more after this (`FileBackend.delete`).
+    def rewrites_done(self) -> int:
+        """Wait until no other process is rewriting a pack, and return the
+        folder's mtime from then: while it stays the same, none has begun.
 
-        A claim older than `REWRITE_LIMIT` is a crashed process's, or not
-        worth waiting for."""
+        A rewrite takes each entry aside for a moment and puts it back
+        (`_swap_if_same`), so an entry removed in that moment is there again
+        afterwards (`FileBackend.delete`). A claim older than `REWRITE_LIMIT`
+        is a crashed process's, or not worth waiting for. 0 when there is no
+        folder."""
         limit = time.monotonic() + REWRITE_LIMIT
         with self._untracked():
             while True:
                 try:
                     changed = os.stat(self.dir).st_mtime_ns
                     if changed == self._claim_free:
-                        return  # nothing came or went since there was no claim
+                        return changed
                     now = time.time()
                     with os.scandir(self.dir) as found:
                         claims = [e.path for e in found if e.name.endswith(CLAIM_SUFFIX)]
                 except OSError:
-                    return  # no chunks at all
+                    return 0
                 if not claims and now - changed / 1e9 > 1:
                     # Not just after a change: one within the same tick of the
                     # file system's clock would not show.
                     self._claim_free = changed
                 if not any(_younger_than(path, REWRITE_LIMIT) for path in claims) or time.monotonic() > limit:
-                    return
+                    return changed
                 time.sleep(0.005)
+
+    def changed_since(self, mtime: int) -> bool:
+        """Whether a file came or went since `rewrites_done` said *mtime*."""
+        try:
+            with self._untracked():
+                return os.stat(self.dir).st_mtime_ns != mtime
+        except OSError:
+            return False
 
     def _rewrite(
         self, name: str, new_name: str, members: list[bytes], live: dict[bytes, Place], holders: set[str]
