@@ -41,7 +41,7 @@ def test_a_call_writing_a_file_writes_it_once(cash_magics, tmp_path):
 
     _run_all(cash_magics, cells)
 
-    assert path.read_text() == "x"
+    assert path.read_text(encoding="utf-8") == "x"
     assert cash_magics.shell.user_ns["j"] == [1]
 
 
