@@ -23,7 +23,7 @@ from ..call_key import TooMuchToLookThrough, holds_a_closure_with_state
 from ..consumables import is_consumable_unrestorable, is_write_stream
 from ..held_functions import defined_again_held
 from ..stateful_carriers import carrier_kind_from_producer, stateful_carrier_kind
-from ..statement.derivation_edges import shared_object_partners
+from ..statement.derivation_edges import shared_object_partners, text_bound_names
 from ..statement.mutation_routing import functions_in
 from ._types import CellCheck, ClassificationResult, ReexecutionPlan, SimulationResult, latest_producer
 from .carrier_fills import fills_carrier
@@ -1013,6 +1013,12 @@ class ReexecutionPlanner:
         #: Statement index -> its input versions with its callees' globals,
         #: looked up once for the passes below.
         callee_versions: dict[int, dict[str, str]] = {}
+        #: Shadowed name -> the last statement that binds it by its text.
+        last_bound: dict[str, int] = {}
+        if shadowed and virtual_modules is not None:
+            for p, entry in enumerate(simulation_trace):
+                for v in (text_bound_names(entry.stmt_code) or frozenset()) & shadowed:
+                    last_bound[v] = p
         changed = True
         while changed:
             changed = False
@@ -1028,7 +1034,14 @@ class ReexecutionPlanner:
                 if shadowed and virtual_modules is not None:
                     if i not in callee_versions:
                         callee_versions[i] = self._with_callee_versions(
-                            simulation_trace, i, inputs, input_hashes, shadowed, virtual_lineage, virtual_modules
+                            simulation_trace,
+                            i,
+                            inputs,
+                            input_hashes,
+                            shadowed,
+                            last_bound,
+                            virtual_lineage,
+                            virtual_modules,
                         )
                     input_hashes = callee_versions[i]
                     inputs = [*inputs, *sorted(set(input_hashes) - set(inputs))]
@@ -1074,17 +1087,25 @@ class ReexecutionPlanner:
         inputs: Iterable[str],
         input_hashes: dict[str, str],
         shadowed: set[str],
+        last_bound: dict[str, int],
         virtual_lineage: dict[str, str],
         virtual_modules: set[str],
     ) -> dict[str, str]:
         """*input_hashes* with, for each shadowed global the callees of
         statement *i* read and it does not name, the lineage its latest
         producer above *i* makes: the version the call reads in a run from
-        the top."""
+        the top.
+
+        Only a global a statement below *i* binds anew by its text (``RATE
+        = [1]``): one only changed in place below (``log.append`` in a
+        generator's draws) is the same object the call reads, and its
+        versions are the in-place passes' to follow."""
         named = set(inputs)
         callee = self.callables.callee_globals(named, virtual_lineage, virtual_modules) & shadowed
         found = dict(input_hashes)
         for v in sorted(callee - named):
+            if last_bound.get(v, -1) <= i:
+                continue
             p = latest_producer(simulation_trace, v, before=i)
             produced = (simulation_trace[p].produced_lineages or {}).get(v) if p is not None else None
             if produced is not None:
