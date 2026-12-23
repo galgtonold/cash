@@ -102,3 +102,45 @@ def test_a_setting_below_a_notebook_function_reading_it(nb_runner, var):
     nb_runner.run_all()
     assert "T [2]" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
     assert nb_runner.peek("t") == "[2]"
+
+
+def test_a_setting_below_a_reader_whose_helper_reads_a_global_changed_below(nb_runner, var):
+    """The reader also calls a function reading a dict a cell below changes
+    in place: the check before the last cell keyed that global as the
+    kernel holds it now, found no record of what the reader read, keyed it
+    with the environment the whole notebook left, and ran it again with
+    ``2``: 47 where a plain run prints 50."""
+    cells = [
+        "import os",
+        f"os.environ['{var}'] = '5'\ndef mode():\n    return int(os.environ['{var}'])",
+        "C = {'r': 9, 't': [1]}\ndef rated(x):\n    return x * C['r']",
+        "a = mode() + rated(5)",
+        f"C['t'].append(1)\nos.environ['{var}'] = '2'",
+        "print('A', a)",
+    ]
+    nb_runner.create_notebook(cells)
+    nb_runner.start_kernel()
+    nb_runner.run_all()
+    assert "A 50" in nb_runner.get_output(6), nb_runner.get_raw_output(6)
+    nb_runner.run_all()
+    assert "A 50" in nb_runner.get_output(6), nb_runner.get_raw_output(6)
+    assert nb_runner.peek("a") == "50"
+
+
+def test_a_setting_below_a_reader_whose_helper_changes_its_own_global(nb_runner, var):
+    """The same with a helper that appends to a list of its own: the
+    reader ran twice, ``K`` held two entries and ``s`` the later setting."""
+    cells = [
+        "import os",
+        f"os.environ['{var}'] = '2'",
+        "K = []\ndef keep(x):\n    K.append(x)\n    return 1",
+        f"s = [keep(5), int(os.environ['{var}'])]",
+        f"os.environ['{var}'] = '5'",
+        "print('K', K)",
+        "print('S', s)",
+    ]
+    nb_runner.create_notebook(cells)
+    nb_runner.start_kernel()
+    nb_runner.run_all()
+    assert "K [5]" in nb_runner.get_output(6), nb_runner.get_raw_output(6)
+    assert "S [1, 2]" in nb_runner.get_output(7), nb_runner.get_raw_output(7)
