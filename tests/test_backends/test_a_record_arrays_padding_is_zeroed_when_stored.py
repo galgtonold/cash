@@ -54,6 +54,15 @@ def test_a_nested_record_and_a_fortran_array_keep_their_values():
     assert got[1].flags.f_contiguous and got[1].tolist() == plain.tolist()
 
 
+def _padding(dtype: np.dtype) -> np.ndarray:
+    """The byte offsets of *dtype* no field covers: its padding, wherever
+    the library's version puts it."""
+    used = np.zeros(dtype.itemsize, bool)
+    for field, offset, *_ in dtype.fields.values():
+        used[offset : offset + field.itemsize] = True
+    return np.flatnonzero(~used)
+
+
 def test_a_restored_forest_pickles_the_same_each_time():
     ensemble = pytest.importorskip("sklearn.ensemble")
     datasets = pytest.importorskip("sklearn.datasets")
@@ -63,7 +72,7 @@ def test_a_restored_forest_pickles_the_same_each_time():
     for model in restored:
         for tree in model.estimators_:
             nodes = tree.tree_.__getstate__()["nodes"]
-            gaps = np.frombuffer(nodes.tobytes(), np.uint8).reshape(-1, nodes.dtype.itemsize)[:, 57:]
-            assert not gaps.any()
+            gaps = np.frombuffer(nodes.tobytes(), np.uint8).reshape(-1, nodes.dtype.itemsize)[:, _padding(nodes.dtype)]
+            assert gaps.size and not gaps.any()
     assert len({pickle.dumps(m) for m in restored}) == 1
     assert (restored[0].predict(X) == forest.predict(X)).all()

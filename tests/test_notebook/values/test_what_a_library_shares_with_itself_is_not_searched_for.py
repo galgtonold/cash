@@ -27,15 +27,21 @@ def test_a_boosting_fit_is_stored_without_searching_what_only_the_library_holds(
     ends there. ``()`` is never looked for. Every read of what refers to an
     object is watched (`shared_objects._referrers`: `gc.get_referrers`, or on
     3.12.0-3.12.5 with asyncio loaded the heap read `_referrers_of`)."""
-    # What is looked for, as (how many, whether ``()`` is among them): a
-    # list or a new tuple holding the objects would be one more referrer of
-    # them to climb.
+    # What is looked for, as (whether each is the library's, whether ``()``
+    # is among them): a list or a new tuple holding the objects would be one
+    # more referrer of them to climb. How many the library makes is its own
+    # (scikit-learn 1.10 holds a loss more per fit than 1.9 did).
     looked_for = []
     empty = tuple()
 
+    def _the_librarys(obj):
+        if isinstance(obj, dict):
+            return str(obj.get("__module__", "")).startswith("sklearn.")
+        return type(obj).__module__.startswith("sklearn.")
+
     def watched(real):
         def read(objs, stop):
-            looked_for.append((len(objs), any(obj is empty for obj in objs)))
+            looked_for.append((all(map(_the_librarys, objs)), any(obj is empty for obj in objs)))
             return real(objs, stop)
 
         return read
@@ -59,11 +65,11 @@ def test_a_boosting_fit_is_stored_without_searching_what_only_the_library_holds(
     climbs.clear()
     run_cash_cell(cash_magics, "m = HistGradientBoostingRegressor(max_iter=20, random_state=0).fit(X, y)")
 
-    assert not any(has_empty for _n, has_empty in looked_for), "() was looked for up its referrers"
+    assert not any(has_empty for _librarys, has_empty in looked_for), "() was looked for up its referrers"
     # No climb at all where the walk reads the loss's objects as one (the
     # pure-Python read): nothing to look for is right too.
     assert None not in climbs, "a climb from what the library holds did not end"
-    assert all(n <= 4 for n, _ in looked_for), looked_for
+    assert all(librarys for librarys, _ in looked_for), looked_for
     # Up to the link classes and back, for the check and its anchor retry.
     assert len(looked_for) <= 2 * shared_objects._REFERRER_DEPTH, looked_for
     row = cash_magics._last_cell_metrics["statements"][-1]
