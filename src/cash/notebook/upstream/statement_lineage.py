@@ -910,9 +910,10 @@ class StatementLineage:
         lineage_by_out: Mapping[str, str],
         virtual_lineage: dict[str, str],
         virtual_modules: set[str],
+        cache_key: str,
     ) -> None:
-        """For a plain ``def``, record its function's identity as the runtime
-        does (``lineage_formula.note_function_identity``)."""
+        """For a plain ``def`` keyed *cache_key*, record its function's
+        identity as the runtime does (``lineage_formula.note_function_identity``)."""
         body_only = call_time_reads(stmt_code, self.shell.user_ns, virtual_modules)
         if not body_only:
             return
@@ -930,6 +931,8 @@ class StatementLineage:
                 [function_identity(h) for h in def_time.values()],
                 func_component,
                 self.shell.user_ns,
+                self.tracking_state,
+                cache_key,
             )
 
     # -- Files -----------------------------------------------------------------
@@ -1493,6 +1496,7 @@ class StatementLineage:
                 {out: virtual_lineage[out] for out in outputs if out in virtual_lineage},
                 virtual_lineage,
                 virtual_modules,
+                cache_key,
             )
             # Union derivation-bumped vars so this cached mutation statement
             # is still recorded as a producer of the aliased base.
@@ -1566,7 +1570,7 @@ class StatementLineage:
             input_lineage_map=input_lineage_map,
         )
         _log_lineage_calc(stmt_code, source_hash, input_lineages_all, file_hash_component, lineage_by_out)
-        self._note_function_identities(stmt_code, inputs, lineage_by_out, virtual_lineage, virtual_modules)
+        self._note_function_identities(stmt_code, inputs, lineage_by_out, virtual_lineage, virtual_modules, cache_key)
 
         virtual_lineage.update(lineage_by_out)
         self._note_made_generators(stmt_code, outputs, virtual_lineage)

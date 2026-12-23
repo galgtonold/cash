@@ -33,6 +33,7 @@ from cash.tracking.function_tracker import is_local_module
 from cash.tracking.randomness import rng_carrier_kind
 
 from .._type_memo import class_dict
+from ..effects import environment_parts_component
 from ..string_lookups import (
     code_looks_up_by_string,
     code_lookups_traceable,
@@ -1201,7 +1202,9 @@ def _body_import_parts(modules: Iterable[str]) -> list[str]:
     return parts
 
 
-def _recorded_reads_component(code: str, ctx: CacheKeyContext, statement: str, held_code: bool = False) -> str:
+def _recorded_reads_component(
+    code: str, ctx: CacheKeyContext, statement: str, held_code: bool = False
+) -> tuple[str, str]:
     """What the environment reads in *code* return and what the data of the
     user's modules it reads holds (``recorded_reads.read_parts``), for its key.
 
@@ -1218,21 +1221,23 @@ def _recorded_reads_component(code: str, ctx: CacheKeyContext, statement: str, h
     attribute it reaches holds now (``ReadParts.code_at``): within one
     statement the module keeps its lineage, so ``m.get = two`` in a callee
     left the next call keyed as the one that read ``one``, and served it.
+
+    Returns the component and, apart, its environment part.
     """
     record = ctx.reads
     live = read_parts(code, ctx.user_ns, held_code)
     held = live.code_at
-    if record is None:
-        return live.component() + held
-    digest = hashlib.sha256(statement.encode("utf-8")).hexdigest()
-    if ctx.record_reads:
-        record.seen[digest] = live
-        watch(live, record)
-        return live.component() + held
-    recorded = record.seen.get(digest)
-    if recorded is None:
-        return live.component() + held
-    return choose(recorded, live, record.writes, ctx.in_notebook).component() + held
+    taken = live
+    if record is not None:
+        digest = hashlib.sha256(statement.encode("utf-8")).hexdigest()
+        if ctx.record_reads:
+            record.seen[digest] = live
+            watch(live, record)
+        else:
+            recorded = record.seen.get(digest)
+            if recorded is not None:
+                taken = choose(recorded, live, record.writes, ctx.in_notebook)
+    return taken.component() + held, environment_parts_component(taken.env)
 
 
 def compute_cache_key(
@@ -1371,7 +1376,9 @@ def compute_cache_key(
     # What the environment reads in the statement return and the data of the
     # user's modules it reads hold: a new value is a new entry. Last, and only
     # when there is some, so every other key is unchanged.
-    reads = _recorded_reads_component(code, ctx, f"{namespace}:{combined_hash_str}", held_code=namespace == "call")
+    reads, environment = _recorded_reads_component(
+        code, ctx, f"{namespace}:{combined_hash_str}", held_code=namespace == "call"
+    )
     combined_hash_str += reads
     # A routine at a module's attribute the call reads that could not be
     # digested: what the call runs is not in the key (`held_code_at_digest`).
@@ -1384,6 +1391,8 @@ def compute_cache_key(
     if ctx.reads is not None:
         if reads:
             ctx.reads.by_key[cache_key] = reads
+        if environment:
+            ctx.reads.environment_by_key[cache_key] = environment
         if callee_deps:
             # The globals the callees read are in the key, so they belong in
             # what the outputs carry below: ``CFG["round"] = 1`` re-keys

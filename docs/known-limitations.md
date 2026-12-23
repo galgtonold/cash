@@ -500,7 +500,7 @@ adds to a module (the registry its first warning creates) is not a setting.
 
 ### A setting on your module or the environment, run out of order
 
-<!-- claim: cash/notebook/cache_key.py:_recorded_reads_component @e43c1d1d, cash/notebook/recorded_reads.py:choose @515ac169 -->
+<!-- claim: cash/notebook/cache_key.py:_recorded_reads_component @47df4cc4, cash/notebook/recorded_reads.py:choose @515ac169 -->
 A cell that sets data on one of your modules (`mylib.K = 7`,
 `mylib.CONFIG["k"] = 7`, `mylib.set_k(7)`) or an environment variable
 (`os.environ["MODE"] = "b"`) reaches the statements that read it, in your

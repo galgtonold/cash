@@ -98,6 +98,11 @@ class ReadRecord:
     seen: dict[str, ReadParts] = field(default_factory=dict)
     #: A full key -> the component it folded, for its outputs' lineage.
     by_key: dict[str, str] = field(default_factory=dict)
+    #: A full key -> the environment part of that component alone: what a
+    #: ``def`` keyed so gives its function's identity
+    #: (``lineage_formula.note_function_identity``), so the simulation takes
+    #: the value the runtime read where the notebook itself changed it.
+    environment_by_key: dict[str, str] = field(default_factory=dict)
     #: A full key -> the ``name:lineage`` of each global its called
     #: functions reached for (``cache_key._callee_deps``), for its outputs'
     #: lineage.
