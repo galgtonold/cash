@@ -42,6 +42,7 @@ from ..tracking.read_credit import IDLE_READS_PER_CODE, credited_reads, reads_no
 from ..tracking.tracker_context import active_tracker
 from .cache_metadata import CacheMetadata
 from .function_identity import CODE_KEYED_STATS, file_stamp
+from .memo_watch import answered, glance, is_lru_memo, memo_name
 
 if TYPE_CHECKING:
     from .cached_function import CachedFunction
@@ -545,6 +546,20 @@ class FileDeps:
             fix="name the file with file_depends_on= so cash checks it, and the call is cached again.",
         )
 
+    def glance_memos(
+        self, func_name: str, tracker: Any, ledger: dict | None, state_hash: str | None, entry_unserved: bool
+    ) -> None:
+        """Before the body: the ``lru_cache`` memos the call reaches, the
+        cached function itself among them, as `memo_watch.glance` sees them,
+        kept on *tracker* for `credit_remembered_reads`. *entry_unserved*:
+        the call found an entry for its key and could not serve it."""
+        func = self._registry.functions.get(func_name)
+        if func is None or tracker is None:
+            return
+        memos = [fn for fn in self._registry.code_functions(func, func_name) if is_lru_memo(fn)]
+        if memos:
+            tracker.memo_glances = glance(dict.fromkeys(memos), func, ledger, state_hash, entry_unserved)
+
     def credit_remembered_reads(self, func_name: str, tracker: Any, args: tuple, kwargs: dict) -> None:
         """Add the files a helper read in an EARLIER call to this call's inputs.
 
@@ -562,7 +577,15 @@ class FileDeps:
         is followed again. A memo
         keyed by a path the call was given (``parse(path)``) adds only that
         path when it is among them; a memo of a fixed file adds what it read.
-        The cached function's own history is left out -- it is per argument.
+        The cached function's own history is left out -- it is per argument
+        -- unless it is itself an ``lru_cache`` memo that answered this call
+        (`memo_watch.answered`): then what its code read for this argument
+        is what it handed over.
+
+        An ``lru_cache`` memo that answered the call after a global it reads
+        moved while it held answers (`memo_watch.glance`) may have handed
+        over an answer computed with the old value: it goes into
+        ``stale_memo_globals``, and the store is refused.
 
         A remembered read also says which version of the file it was. When the
         file has changed since, the memo handed this call the OLD version's
@@ -580,7 +603,14 @@ class FileDeps:
         have = tracker.get_accessed_files()
         arg_paths: set[str] | None = None
         served = getattr(tracker, "served_functions", set()) - getattr(tracker, "unentered_functions", set())
-        for fn in self._registry.code_functions(func, func_name, served):
+        reached = self._registry.code_functions(func, func_name, served)
+        for seen in answered(getattr(tracker, "memo_glances", ())):
+            if seen.moved:
+                tracker.stale_memo_globals[func_name if seen.own else memo_name(seen.memo)] = seen.moved
+            if seen.own:
+                # Its code ran for an earlier call with these arguments.
+                reached.append(plain_getattr(seen.memo, "__wrapped__", None))
+        for fn in reached:
             code = _code_of(fn)
             if code is None or code is own or code in live:
                 continue

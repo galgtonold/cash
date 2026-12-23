@@ -3031,6 +3031,9 @@ class CallRunner:
         run.tracker = FileAccessTracker(
             plain_getattr(func, "__globals__", None), propagate_to_parent=True, hash_on_read=True
         )
+        # Before anything runs: an lru_cache memo's hit count, so that one
+        # answering the body from before a global moved is seen.
+        self._files.glance_memos(func_name, run.tracker, call.ledger, call.state_hash, call.metadata is not None)
         # Watch for side effects the STATIC analyzer cannot see, which is
         # anything happening inside an installed library. Only on this
         # (missing) path: a hit runs no body, so there is nothing to observe

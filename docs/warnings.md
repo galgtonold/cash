@@ -2055,7 +2055,7 @@ message, so cash can record that read.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/tracking/read_credit.py:IDLE_READS_PER_CODE @8c252123, cash/tracking/read_credit.py:note_untracked_read @9aa7ff86, cash/decorator/file_deps.py:FileDeps.credit_remembered_reads @f7e24bfa -->
+<!-- claim: cash/tracking/read_credit.py:IDLE_READS_PER_CODE @8c252123, cash/tracking/read_credit.py:note_untracked_read @9aa7ff86, cash/decorator/file_deps.py:FileDeps.credit_remembered_reads @e51e9bab -->
 **What happened.** A helper of the cached function read files while no
 cached function was running, more of them than cash remembers for one
 function (4,096), and this call reached the helper without the helper
@@ -3622,7 +3622,7 @@ The call succeeded, but its result was not written. Every code here starts `STOR
 | [STORE-IDENTITY-HELD](#store-identity-held) | decorator | the result holds the `id()` of a live object, or a weak reference; not stored |
 | [STORE-INPUT-CHANGED](#store-input-changed) | decorator | an input file changed during the call; not stored |
 | [STORE-LOCK-FAILED](#store-lock-failed) | decorator | the per-key lock failed; ran without it |
-| [STORE-MEMO-STALE](#store-memo-stale) | decorator | a helper that read a file earlier and not in this call (a memo) may have handed over a version since changed; not stored |
+| [STORE-MEMO-STALE](#store-memo-stale) | decorator | a memo the call reaches may have handed over data from a file or global since changed; not stored |
 | [STORE-METADATA-INVALID](#store-metadata-invalid) | decorator | a stored entry's metadata is unreadable |
 | [STORE-PARTS-SHARED](#store-parts-shared) | decorator | two parts of the result share memory a hit would split; not stored |
 | [STORE-PARTS-UNCHECKED](#store-parts-unchecked) | both | the result was too big to look through in time for a function sharing a part of it; not stored |
@@ -3862,21 +3862,32 @@ disk, or a filesystem where locking does not work.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashCacheStoreFailedWarning</span>
 
-<!-- claim: cash/decorator/store.py:ResultStore._refusal @7aee221d, cash/decorator/file_deps.py:FileDeps.credit_remembered_reads @f7e24bfa -->
-**What happened.** A function the cached function calls read a file earlier
-in this process, did not read it during this call, and the file has changed
-since. The message names the file. The result was returned but not cached,
-and the next call's miss says so.
+<!-- claim: cash/decorator/store.py:ResultStore._refusal @2a0c2dc2, cash/decorator/file_deps.py:FileDeps.credit_remembered_reads @e51e9bab, cash/decorator/memo_watch.py:glance @874ac576 -->
+**What happened.** A memo the call reaches handed it data from before
+something it depends on changed, and the result was returned but not
+cached. The message names what changed. It is one of:
+
+- A function the cached function calls read a file earlier in this
+  process, did not read it during this call, and the file has changed
+  since. The same holds for the function under `@cash.cache` when it is a
+  `functools.lru_cache` itself.
+- A `functools.lru_cache` (or `functools.cache`) function the call reaches
+  answered it, and a global that function reads changed while the memo held
+  answers. For the function under `@cash.cache` itself, anything its entry
+  recorded counts: the entry for those arguments was found and could not be
+  served, and the memo answered instead.
 
 **Why it matters.** cash takes such a function for a memo
-(`functools.lru_cache`, a module dict) that handed the call the data it
-read before. That data is from the old version of the file, so a result
-stored against the file as it is now could be wrong in a fresh process.
+(`functools.lru_cache`, a module dict) that handed the call what it read
+or computed before. That data is from the old file or the old value, so a
+result stored against them as they are now could be wrong in a fresh
+process.
 
-**What to do.** Clear the memo when the file changes, or pass the path to
-the cached function as an argument, so each call's read is recorded with
-it. If the function keeps nothing between calls, read the file inside the
-cached call, where cash records the read.
+**What to do.** Clear the memo (`cache_clear()`) when the file or the
+global changes, or pass the path or the value to the function as an
+argument, so the memo keys on it and each call's read is recorded. If the
+function keeps nothing between calls, read the file inside the cached call,
+where cash records the read.
 
 **When it is safe to ignore.** When the call is cheap and the warning is
 rare.
