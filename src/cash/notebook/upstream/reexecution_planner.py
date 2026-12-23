@@ -177,6 +177,7 @@ class ReexecutionPlanner:
             virtual_lineage,
             loop_vars=sim.vars_mutated_by_loops | sim.vars_derived_from_loops | sim.loop_target_vars,
             restored=restored,
+            virtual_modules=virtual_modules,
         )
 
         stmts_to_run_indices = self._schedule_conditional_producer_inits(
@@ -241,6 +242,7 @@ class ReexecutionPlanner:
                 virtual_lineage,
                 loop_vars=sim.vars_mutated_by_loops | sim.vars_derived_from_loops | sim.loop_target_vars,
                 restored=restored,
+                virtual_modules=virtual_modules,
             )
             stmts_to_run_indices = self._complete_inputs_produced_before(
                 stmts_to_run_indices,
@@ -969,6 +971,7 @@ class ReexecutionPlanner:
         virtual_lineage: dict[str, str],
         loop_vars: set[str] | frozenset[str] = frozenset(),
         restored: frozenset[str] = frozenset(),
+        virtual_modules: set[str] | None = None,
     ) -> list[int]:
         """Re-schedule all producers of a shadowed variable consumed at a stale version.
 
@@ -991,6 +994,13 @@ class ReexecutionPlanner:
         ``x = 123`` superseded by a later ``x = {...}``) out of the schedule.
         Gated on the version mismatch, so the common "consume the final version"
         case (and every non-shadowed variable) is untouched.
+
+        A global a function the statement calls reads is consumed there too,
+        at the version its latest producer above the statement makes (with
+        *virtual_modules*, `SimulatedCallables.callee_globals`): ``d =
+        priced(1)`` reads the ``RATE`` of the cell above, and a cell below
+        binding ``RATE = [1]`` left the kernel with the final one. Re-run
+        alone after ``RATE = 5`` became 8, it gave ``[1]``.
         """
         producers: dict[str, list[int]] = {}
         for i, entry in enumerate(simulation_trace):
@@ -1000,6 +1010,9 @@ class ReexecutionPlanner:
         live_lineage = self.tracking_state.variable_lineage
 
         scheduled = set(stmts_to_run_indices)
+        #: Statement index -> its input versions with its callees' globals,
+        #: looked up once for the passes below.
+        callee_versions: dict[int, dict[str, str]] = {}
         changed = True
         while changed:
             changed = False
@@ -1012,6 +1025,13 @@ class ReexecutionPlanner:
                     # whole back-test cell the summary cell had just rebuilt.
                     continue
                 inputs, input_hashes = entry.inputs, (entry.input_hashes or {})
+                if shadowed and virtual_modules is not None:
+                    if i not in callee_versions:
+                        callee_versions[i] = self._with_callee_versions(
+                            simulation_trace, i, inputs, input_hashes, shadowed, virtual_lineage, virtual_modules
+                        )
+                    input_hashes = callee_versions[i]
+                    inputs = [*inputs, *sorted(set(input_hashes) - set(inputs))]
                 for v in inputs:
                     if v not in shadowed:
                         if v in producers and v not in loop_vars:
@@ -1046,6 +1066,30 @@ class ReexecutionPlanner:
                                     str(final)[:8],
                                 )
         return sorted(scheduled)
+
+    def _with_callee_versions(
+        self,
+        simulation_trace: list,
+        i: int,
+        inputs: Iterable[str],
+        input_hashes: dict[str, str],
+        shadowed: set[str],
+        virtual_lineage: dict[str, str],
+        virtual_modules: set[str],
+    ) -> dict[str, str]:
+        """*input_hashes* with, for each shadowed global the callees of
+        statement *i* read and it does not name, the lineage its latest
+        producer above *i* makes: the version the call reads in a run from
+        the top."""
+        named = set(inputs)
+        callee = self.callables.callee_globals(named, virtual_lineage, virtual_modules) & shadowed
+        found = dict(input_hashes)
+        for v in sorted(callee - named):
+            p = latest_producer(simulation_trace, v, before=i)
+            produced = (simulation_trace[p].produced_lineages or {}).get(v) if p is not None else None
+            if produced is not None:
+                found[v] = produced
+        return found
 
     def _kernel_holds(
         self, simulation_trace: list, scheduled: set[int], p: int, v: str, restored: frozenset[str]
