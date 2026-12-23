@@ -912,8 +912,17 @@ class MismatchClassifier:
             self._classify_one_broken_var(var_name, sim, check, result, loop_var_input_lineages)
 
         # Only required inputs matter here; temporary intermediates can stay missing.
+        # So do the globals the functions the cell calls read, when the
+        # kernel does not hold them: a function reads them when called, so
+        # they are rebuilt as the cells above this one leave them. Found
+        # only through the ``def``, the ``K`` of ``def scaled`` came from the
+        # ``K = 3`` beside it, not from the ``K = 6`` of a cell below it.
         self._check_missing_required_inputs(
-            required_inputs, virtual_lineage, sim.virtual_modules, result.broken_vars, result.stale_magic_vars
+            (required_inputs or set()) | self._absent_callee_reads(required_inputs, sim),
+            virtual_lineage,
+            sim.virtual_modules,
+            result.broken_vars,
+            result.stale_magic_vars,
         )
         self._repair_upstream_rerun_bindings(required_inputs, sim.trace, result.broken_vars)
         result.kept_sharers = self._rebuild_what_shares_a_rebuilt_object(
@@ -926,6 +935,16 @@ class MismatchClassifier:
             if not result.broken_vars:
                 logger.debug("[UPSTREAM_DEBUG] No broken vars, nothing to re-execute")
         return result
+
+    def _absent_callee_reads(self, required_inputs: set[str] | None, sim: SimulationResult) -> set[str]:
+        """The globals the functions in *required_inputs* read when called
+        that the kernel does not hold (`absent_callee_globals`)."""
+        if not required_inputs:
+            return set()
+        return (
+            self.callables.absent_callee_globals(set(required_inputs), sim.virtual_lineage, sim.virtual_modules)
+            - required_inputs
+        )
 
     def _warn_held_changed_below(self, inputs: set[str], check: CellCheck) -> None:
         """Say NOTEBOOK-CHANGED-BELOW for a function the cell reads that holds

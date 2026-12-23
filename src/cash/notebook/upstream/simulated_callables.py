@@ -14,6 +14,7 @@ import base64
 import marshal
 import sys
 import types
+from collections import ChainMap
 from collections.abc import Mapping
 
 from cash._user_attrs import attribute_or, plain_getattr
@@ -63,23 +64,31 @@ class SimulatedCallables:
         #: The text of each simulated ``def``, keyed as ``by_lineage``: what
         #: a call of it seeds (``helper_seeded_modules``).
         self._def_sources: dict[str, str] = {}
+        #: Decorated ``def``s, keyed as ``by_lineage``: never in a key (the
+        #: name holds what the decorator returns), only for the names the
+        #: body reads (`callee_globals`). A wrapper such as
+        #: ``functools.lru_cache``'s calls the body, so a statement calling
+        #: it reads them at the call, as a call of a plain ``def`` does.
+        self._decorated: dict[str, VirtualCallable] = {}
 
     def register_def(self, stmt_code: str, tree: ast.Module | None, virtual_lineage: Mapping[str, str]) -> None:
         """Remember a simulated ``def`` under its lineage (see ``VirtualCallable``).
 
         *stmt_code* is ``ast.unparse`` of the def, which is also the text the
         runtime compiles it from and ``inspect.getsource`` returns for it, so
-        its digest and code are the live function's. A decorated def is left
-        out: the name is bound to whatever the decorator returns, whose source
-        and code are not the def's.
+        its digest and code are the live function's. A decorated def is kept
+        apart (``_decorated``), out of every key: the name is bound to
+        whatever the decorator returns, whose source and code are not the
+        def's.
         """
         if tree is None or len(tree.body) != 1:
             return
         node = tree.body[0]
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return
         lineage = virtual_lineage.get(node.name)
-        if not lineage or virtual_callable_key(lineage, node.name) in self.by_lineage:
+        into = self._decorated if node.decorator_list else self.by_lineage
+        if not lineage or virtual_callable_key(lineage, node.name) in into:
             return
         try:
             module = compile(stmt_code, "<cash-simulated>", "exec", dont_inherit=True)
@@ -87,6 +96,13 @@ class SimulatedCallables:
             return
         code = next((c for c in module.co_consts if isinstance(c, types.CodeType) and c.co_name == node.name), None)
         if code is None:
+            return
+        if node.decorator_list:
+            if len(self._decorated) >= self.MAX_CALLABLES:
+                self._decorated.clear()
+            self._decorated[virtual_callable_key(lineage, node.name)] = VirtualCallable(
+                source_identity_digest(stmt_code), code
+            )
             return
         if len(self.by_lineage) >= self.MAX_CALLABLES:
             self.by_lineage.clear()
@@ -193,10 +209,12 @@ class SimulatedCallables:
         virtual_lineage: dict[str, str],
         virtual_modules: set[str],
     ) -> set[str]:
-        """Names the callees in *inputs* read, modules included."""
+        """Names the callees in *inputs* read, modules included. A decorated
+        simulated def counts by its body: the wrapper calls it."""
+        callables = ChainMap(self.by_lineage, self._decorated) if self._decorated else self.by_lineage
         virtual = (
-            virtual_namespace(self.by_lineage, virtual_lineage, self.tracking_state.variable_lineage, virtual_modules)
-            if self.by_lineage
+            virtual_namespace(callables, virtual_lineage, self.tracking_state.variable_lineage, virtual_modules)
+            if callables
             else None
         )
         return called_function_globals(inputs, self.shell.user_ns, virtual, keep_modules=True)
