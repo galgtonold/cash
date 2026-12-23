@@ -17,7 +17,7 @@ import logging
 import secrets
 import sys
 import types
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 
@@ -424,6 +424,7 @@ def called_function_dependencies(
     module_classes: dict[int, type] | None = None,
     by_string_traced: set[str] | None = None,
     body_imports: set[str] | None = None,
+    written: Collection[str] = (),
 ) -> list[str]:
     """``"name:lineage"`` components for the globals a called function reaches for.
 
@@ -484,6 +485,15 @@ def called_function_dependencies(
     scale`` in a function's body) are added to *body_imports*, when given
     (`_body_import_parts`): a module's function and class are followed
     into the code of their module they reach (`_module_body_imports`).
+
+    *written* (simulation only) names the globals the statement itself
+    changes (a callee's ``K.append(x)``). Each is answered from *simulated*:
+    once the statement ran, the lineage recorded now is the one its run
+    left, while the runtime keyed the call with the lineage before it,
+    which is the simulated one. Keyed with the one after, the simulation
+    found none of what the run recorded under its key (the files it read),
+    took the files its inputs were built from instead, and ran the call
+    again before the cell below: its effect happened twice.
     """
     seen: set[str] = set()
     stack = [name for name in inputs]
@@ -590,6 +600,8 @@ def called_function_dependencies(
             if simulated and ref in simulated:
                 if rng_carrier_kind(user_ns.get(ref)) is not None:
                     return simulated[ref]
+                if ref in written:
+                    return as_keyed(ref, simulated[ref])
                 # A helper defined below the function, as the simulation
                 # bound it: the function's own lineage does not carry it
                 # (`lineage_formula.def_time_names`).
@@ -1019,6 +1031,7 @@ def _callee_deps(
     by_string: set[str] | None = None,
     module_classes: dict[int, type] | None = None,
     by_string_traced: set[str] | None = None,
+    written: Collection[str] = (),
 ) -> list[str]:
     """The key component for the globals the called functions reach for.
 
@@ -1050,6 +1063,7 @@ def _callee_deps(
         module_classes=module_classes,
         by_string_traced=by_string_traced,
         body_imports=imported,
+        written=written,
     )
     return deps + _body_import_parts(imported) if imported else deps
 
@@ -1328,6 +1342,9 @@ def compute_cache_key(
         by_string,
         module_classes,
         traced,
+        # The simulation's outputs include the globals a callee writes
+        # (`StatementLineage`), keyed as they stood before the statement.
+        written=outputs or () if ctx.virtual_lineage is not None else (),
     )
     followed = ctx.traced and lookups_followed(code, by_string, traced, ctx.user_ns)
     # The code of the user's modules whose classes' objects the inputs hold
