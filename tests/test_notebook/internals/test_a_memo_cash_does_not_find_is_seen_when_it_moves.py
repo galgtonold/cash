@@ -58,7 +58,8 @@ def test_a_hidden_memo_is_named_when_it_moves(code):
 def test_a_memo_bound_in_the_notebook_is_never_named():
     ns, _ = _ns("")
     ns["cities"] = functools.cache(ns["_cities"])
-    before = helper_memos.hidden_counters()
+    # Every memo already held elsewhere (another test's) is known first.
+    before = helper_memos.hidden_scan({})
     ns["cities"](2)
     assert helper_memos.hidden_moved(before, ns) is None
 
