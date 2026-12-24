@@ -21,7 +21,7 @@ from .._trace import trace_event
 from ..cache_key import statement_source_hash
 from ..call_key import TooMuchToLookThrough, holds_a_closure_with_state
 from ..callee_reach import module_state_names, names_read
-from ..consumables import is_consumable_unrestorable, is_stream, is_write_stream
+from ..consumables import holds_a_stream, is_consumable_unrestorable, is_stream, is_write_stream
 from ..held_functions import defined_again_held
 from ..helper_memos import holds_memo
 from ..recorded_reads import changed_since_read, read_parts
@@ -1039,11 +1039,14 @@ class ReexecutionPlanner:
                 # lambda of the notebook's too (``a = f(8)`` with ``f``
                 # calling ``lib.note``, ``a = outer(2)`` calling a memo,
                 # ``a = take()`` calling ``next(stream)``): its text does
-                # not name it, the callable's does.
+                # not name it, the callable's does. A draw planned to run
+                # only if another name it may draw from is a stream (``gen``
+                # for ``a = s.take()``, ``S`` calling ``gen()``) is asked
+                # about this one too.
                 drawers = [
                     j
                     for j in range(made_at + 1, end)
-                    if j not in scheduled
+                    if (j not in scheduled or (draws_if_stream is not None and j in draws_if_stream))
                     and simulation_trace[j].stmt_code not in restored_codes
                     and (_draws(simulation_trace[j], name) or _calls_into(simulation_trace, j, name))
                 ]
@@ -1062,7 +1065,7 @@ class ReexecutionPlanner:
                         raise _redraw_gap(simulation_trace[j].stmt_code, name)
                     new = ({j} | (rebuilds or set())) - scheduled
                     if draws_if_stream is not None:
-                        for k in new:
+                        for k in new | ({j} & draws_if_stream.keys()):
                             names, refused = draws_if_stream.get(k, (frozenset(), False))
                             draws_if_stream[k] = (names | {name}, refused or (k == j and rebuilds is None))
                     scheduled |= new
@@ -2004,6 +2007,38 @@ def _draws(entry: Any, name: str) -> bool:
         return True
 
 
+#: The builtins that set or delete an attribute of their first argument.
+_ATTRIBUTE_SETTERS = frozenset({"setattr", "delattr"})
+
+
+def _sets_on(stmt_code: str, name: str) -> bool:
+    """Whether *stmt_code* sets or deletes an attribute or an item of
+    *name* (``lib.FACTOR = v``, ``lib.CONFIG['k'] += 1``, ``setattr(lib,
+    'FACTOR', v)``): what a ``def`` or a lambda of the notebook's changes
+    on a module once called, which `consumed_input_names` does not count
+    as a draw since such a write reads nothing from it."""
+    tree = parse_cached(textwrap.dedent(stmt_code))
+    if tree is None:
+        return True
+    for node in walk_tree(tree):
+        if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            root = node.value
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id == name:
+                return True
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _ATTRIBUTE_SETTERS
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == name
+        ):
+            return True
+    return False
+
+
 #: How many callables `_calls_into` follows from one statement.
 _CALLABLES_FOLLOWED = 64
 
@@ -2037,7 +2072,7 @@ def _calls_into(simulation_trace: list, index: int, name: str) -> bool:
         followed = _callable_bound(producer.stmt_code, read)
         if followed is None:
             continue
-        if not followed and _draws(producer, name):
+        if not followed and (_draws(producer, name) or _sets_on(producer.stmt_code, name)):
             return True
         inputs = set(producer.inputs or ())
         if followed:
@@ -2240,11 +2275,16 @@ def _moved_by_reading(value: Any) -> bool:
     out handed ``b = next(stream)`` the 5 a run gives ``a``), or one of the
     user's ``functools`` memos (``a = memo(2)`` left out, ``b = memo(2)``
     computed under the ``BASE`` set between them instead of getting the
-    answer ``a``'s call kept). A stream open for writing is left alone."""
+    answer ``a``'s call kept), or what holds such a stream: an object of a
+    class of the user's, a list or a dict (`holds_a_stream`: ``s = S()``
+    keeping ``self.it = iter(...)`` moves with ``a = s.take()`` as the
+    iterator does). A stream open for writing is left alone."""
     if value is None:
         return False
     try:
-        return (is_stream(value) and not is_write_stream(value)) or holds_memo(value)
+        if is_stream(value):
+            return not is_write_stream(value)
+        return holds_memo(value) or holds_a_stream(value)
     except Exception:  # noqa: BLE001 - a user object's lookups may raise
         return False
 

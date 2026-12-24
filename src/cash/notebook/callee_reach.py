@@ -1625,10 +1625,28 @@ def _code_body(code: types.CodeType) -> tuple[ast.stmt, ...]:
     tree = parse_cached(source) if source is not None else None
     if tree is None:
         return ()
+    if code.co_name == "<lambda>":
+        return _lambda_bodies(tree, code)
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return tuple(node.body)
     return ()
+
+
+def _lambda_bodies(tree: ast.Module, code: types.CodeType) -> tuple[ast.stmt, ...]:
+    """The body of the lambda whose code is *code*, as a statement, read
+    from the source of the line that makes it (``f = lambda v:
+    setattr(lib, "FACTOR", v)``): of every lambda there taking the same
+    parameters, since the line alone cannot tell two such apart."""
+    params = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
+    bodies: list[ast.stmt] = []
+    for node in walk_tree(tree):
+        if isinstance(node, ast.Lambda):
+            args = node.args
+            names = tuple(a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs))
+            if names == params:
+                bodies.append(ast.copy_location(ast.Expr(node.body), node.body))
+    return tuple(bodies)
 
 
 def module_state_names(code: str, namespace: Mapping[str, Any] | None, *, structure: bool = False) -> frozenset[str]:

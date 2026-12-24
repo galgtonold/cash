@@ -57,6 +57,7 @@ from .._user_attrs import static_attr
 from ..analysis.ast_util import called_names, handed_names, walk_tree
 from ..analysis.mutation_effects import captured_call_receivers
 from ..analysis.mutations import NON_CONSUMING_FUNCS, consumed_input_names
+from ..tracking.function_tracker import is_local_module
 from .read_handles import is_read_handle, reaches_read_handle
 
 logger = logging.getLogger(__name__)
@@ -564,6 +565,37 @@ def _item(container: Any, index: Any) -> Any:
 
 def _notebook_holder(value: Any) -> bool:
     return instance_of(value, _PLAIN_CONTAINERS) or attribute_or(type(value), "__module__", None) == "__main__"
+
+
+def holds_a_stream(value: Any) -> bool:
+    """Whether a stream not open for writing sits in *value* where
+    `_holds_stream` reads: an attribute of an object of a class the
+    notebook defines (``self.it = iter(...)``), an item of a list or a
+    dict, and an attribute of an object of a class the user's own module
+    defines (``s = lib.Stream()``). A value holding more than that reads
+    is taken to hold none."""
+    try:
+        found = _holds_stream(value)
+        if found is None and _of_a_local_class(value):
+            stored = object.__getattribute__(value, "__dict__")
+            found = next((held for held in map(_holds_stream, dict.values(stored)) if held), None)
+        return found == STREAM
+    except (TypeError, ValueError, AttributeError, RecursionError):
+        return False
+
+
+def _of_a_local_class(value: Any) -> bool:
+    """An object whose class a module of the user's project defines."""
+    cls = type(value)
+    if instance_of(value, (type, types.ModuleType)):
+        return False
+    home = sys.modules.get(attribute_or(cls, "__module__", None) or "")
+    if home is None or not instance_of(home, types.ModuleType):
+        return False
+    try:
+        return is_local_module(home)
+    except (TypeError, AttributeError):
+        return False
 
 
 def _holds_stream(value: Any) -> str | None:
