@@ -51,7 +51,7 @@ from ..cost_model import estimated_restore_time
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["CallEntries"]
+__all__ = ["CallEntries", "has_identity"]
 
 #: A call cheaper than this gets no content digest, so a statement refers to it
 #: only when it is that statement's plain value (``b = f(a)``), which needs none.
@@ -350,7 +350,7 @@ class CallEntries:
                 # Held by something else (*root_held*), and that holder is
                 # none of the arguments or of what the function reaches: a
                 # holder cash cannot name, so a copy might not be what it holds.
-                and not (root_held and _has_identity(result))
+                and not (root_held and has_identity(result))
                 and identity_coupled_reason("<intercepted call>", result) is None
                 and not is_consumable_unrestorable(result)
                 and not holds_a_closure_with_state(result, ran, memos, before)
@@ -693,7 +693,7 @@ class CallEntries:
         return estimate
 
 
-def _has_identity(value: Any) -> bool:
+def has_identity(value: Any) -> bool:
     """Whether *value* is, or holds, an object whose identity a copy loses:
     not a plain value (a number, a string, a tuple of them)."""
     value_types = VALUE_TYPES + library_value_types()

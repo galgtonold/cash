@@ -224,7 +224,7 @@ The statement around a cached call is then stored only for its own work; see
 The statement's `ttl=`, `persist` and `assume-safe` apply to the calls inside it,
 and `no-cache` switches them off.
 
-<!-- claim: cash/notebook/call_entries.py:CallEntries.storable @e2c500bd, cash/notebook/call_entries.py:reached_objects @76728b32, cash/notebook/shared_objects.py:view_bases @051bf79b -->
+<!-- claim: cash/notebook/call_entries.py:CallEntries.storable @2adf0997, cash/notebook/call_entries.py:reached_objects @76728b32, cash/notebook/shared_objects.py:view_bases @051bf79b -->
 A hit hands back a copy of the stored result. So a call is not cached, and
 runs every time, when its result has to be the very object it is:
 
@@ -243,13 +243,16 @@ runs every time, when its result has to be the very object it is:
 
 With a copy, writes through the result would no longer reach the original.
 
-<!-- claim: cash/notebook/call_unit.py:CallUnit._run_miss @d6093a97 -->
+<!-- claim: cash/notebook/call_unit.py:CallUnit._run_miss @d6093a97, cash/notebook/call_unit.py:_globals_hold_an_argument @6dc97f29 -->
 !!! warning "A cached call skips effects cash cannot see"
     cash does not serve a call from the cache when it sees the function change
     an argument, rebind a variable of its closure, draw random numbers, write
     a file or change a process setting (a logger's level, `np.seterr`), and
     it restores a change the function makes to a global or to a
-    list, dict or set its closure holds. Any other effect is skipped on a hit. Use
+    list, dict or set its closure holds; a call that leaves one of its
+    arguments in such a global (`KEPT.append(x)`) is not served either, since
+    the restored copy would not hold the argument itself. Any other effect is
+    skipped on a hit. Use
     `no-cache-calls` on the statement, or mark the function [`@stateful`](tutorials/feature-guides/controlling-cache-behavior.md#stateful-helpers),
     when you are not sure.
 

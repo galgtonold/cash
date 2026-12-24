@@ -66,6 +66,7 @@ from cash.notebook.call_effects import (
     DigestHandoff,
     call_capturing_output,
     capture_globals,
+    closure_cells,
     hash_args,
     reads_its_arguments_only,
     rebinds_its_closure,
@@ -74,10 +75,11 @@ from cash.notebook.call_effects import (
     restore_globals,
     unwrap_callee_globals,
 )
-from cash.notebook.call_entries import ONE_LOCAL, TOO_MANY_WHY, CallEntries, refs_beyond
+from cash.notebook.call_entries import ONE_LOCAL, TOO_MANY_WHY, CallEntries, has_identity, refs_beyond
 from cash.notebook.call_interception import CallSite, SiteSlots, interceptable, names_read
 from cash.notebook.call_key import (
     CallKeys,
+    TooMuchToLookThrough,
     callee_mutated_globals,
     callee_watched_defaults,
     callee_watched_globals,
@@ -94,6 +96,7 @@ from cash.notebook.call_refs import (
 from cash.notebook.held_sentinels import find_for_call, put_back_for_call
 from cash.notebook.pyplot_state import pyplot_state
 from cash.notebook.read_handles import reaches_read_handle
+from cash.notebook.shared_objects import holds_part_of
 from cash.notebook.write_observer import WrittenPaths, kept_writes, observe_writes
 from cash.sizing import estimate_object_size
 from cash.tracking import lookups_seen, process_registries, reference_states
@@ -471,6 +474,36 @@ class _Call:
     #: The state of each object pickled by reference it reads, as it was
     #: before it ran (`reference_states.for_call`); None when it reads none.
     reference_states: dict[str, str] | None = None
+
+
+def _globals_hold_an_argument(call: _Call) -> bool:
+    """Whether a global the callee writes now holds one of the call's
+    arguments, or an object inside one (`holds_part_of`).
+
+    A hit lands a copy of the global back (`restore_globals`), and the copy
+    holds a copy of the argument, not the argument: ``keep(l)`` appending
+    ``l`` to ``KEPT``, served, left ``KEPT[0]`` a list of its own, which a
+    later ``l[0] += 1`` did not reach. The call is not stored, as a result
+    holding an argument is not. A check that cannot finish answers yes.
+    """
+    sources = [arg for arg in (*call.args, *call.kwargs.values()) if has_identity(arg)]
+    if not sources:
+        return False
+    globals_dict = attribute_or(call.fn, "__globals__", None) or {}
+    cells = closure_cells(call.fn)
+    try:
+        for name in call.mutated_globals:
+            if name in cells:
+                value = cells[name].cell_contents
+            elif name in globals_dict:
+                value = globals_dict[name]
+            else:
+                continue
+            if holds_part_of(value, sources):
+                return True
+    except (TooMuchToLookThrough, ValueError, TypeError, RecursionError):
+        return True
+    return False
 
 
 def _ran_unseen_writes(call: Any, unit: Any) -> bool:
@@ -1470,6 +1503,8 @@ class CallUnit:
         # wrong, matching the RNG and argument-mutation refusals:
         # an uncached call is merely slow.
         captured = capture_globals(call.fn, call.mutated_globals)
+        if captured and _globals_hold_an_argument(call):
+            captured = None
         closures = closures_sharing({"result": result}, closure_check_budget(elapsed)) if captured is not None else None
         if closures is not None and not closures.finished:
             warn_diagnostic(
