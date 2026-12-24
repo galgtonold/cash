@@ -273,7 +273,11 @@ def _build_facts() -> dict[str, Fact]:
     ]
     facts.extend(_call_cost_facts())
     for name, args in SUITES.items():
-        facts.append(Fact(name, lambda a=args: _collect(a), _approx(10), expensive=True))
+        # The unit suite collects about 20 fewer tests on Python 3.12 (CI's
+        # docs job) than on 3.14, so a step of 10 left the printed figure two
+        # steps off on one of them whatever it said.
+        step = 50 if name == "tests_unit" else 10
+        facts.append(Fact(name, lambda a=args: _collect(a), _approx(step), expensive=True))
     facts.append(
         Fact(
             "tests_total",
