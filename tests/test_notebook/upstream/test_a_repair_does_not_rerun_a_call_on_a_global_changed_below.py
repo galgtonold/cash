@@ -139,3 +139,19 @@ def test_a_cell_run_again_does_not_take_a_later_statement_s_entry_for_what_its_f
     run_cash_cell(cash_magics, cells[2], cells=cells)
     assert mock_shell.user_ns["t"] == "{'k1': 12, 'k2': 1}"
     assert mock_shell.user_ns["OPS"] == {"inc": -6}
+
+
+def test_a_log_the_class_keeps_itself_does_not_stop_the_repair(cash_magics, mock_shell):
+    """``C``'s method appends to ``CALLS``, and a cell below calls it: what
+    ``CALLS`` holds is what the methods did, not a setting ``c = C(a=1)``
+    computes from, so rebuilding ``c`` re-runs it."""
+    cells = [
+        "CALLS = []\nclass C(dict):\n    def get(self, k):\n        CALLS.append(k)\n        return dict.get(self, k)",
+        "c = C(a=1)",
+        "v = c.get('a')",
+        "u = repr(c)",
+        "c['b'] = 2",
+    ]
+    _run_all(cash_magics, cells)
+    run_cash_cell(cash_magics, cells[3], cells=cells)
+    assert mock_shell.user_ns["u"] == "{'a': 1}"
