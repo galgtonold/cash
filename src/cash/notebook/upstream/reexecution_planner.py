@@ -841,15 +841,21 @@ class ReexecutionPlanner:
         data for ``X_test``, not the MNIST split below it, and
         ``estimator.score(X_test, ...)`` failed on 2 features for 784.
         Refused only on evidence: a statement below the re-run one makes
-        the version the cell reads.
+        the version the cell reads. A name the re-run one is only taken to
+        change (``TraceEntry.taken_as_changed``) it does not write anew,
+        unless an earlier re-run made it: else the cell reads what the
+        statements below left, and the repair puts its lineage back
+        (``UpstreamChecker._keep_what_a_rerun_took_as_changed``).
         """
         reads = check.required_inputs or set()
         if not reads or not stmts_to_run_indices:
             return None
         written_at: dict[str, int] = {}
-        for i in stmts_to_run_indices:
+        for i in sorted(stmts_to_run_indices):
+            taken = simulation_trace[i].taken_as_changed
             for name in simulation_trace[i].outputs or ():
-                written_at[name] = i
+                if name not in taken or name in written_at:
+                    written_at[name] = i
         for info in restored_statements_info:
             position = info.get("position")
             if isinstance(position, int):
@@ -1757,12 +1763,17 @@ class ReexecutionPlanner:
         pulled in a chart loop with a ``for r`` of its own, whose ``ax`` pulled
         in the UMAP loop ``for ax, col in zip(axes, ...)`` -- which then drew the
         new labels over an embedding nothing had rebuilt.
+
+        Nor is anything owed to a statement only taken to change the variable
+        (``TraceEntry.taken_as_changed``): ``memo_list(9).append(4)``
+        re-run changes no variable afresh, so the ``push(l2, 5)`` below it
+        ran again on the live ``l2`` and appended its 5 a second time.
         """
         scheduled = set(stmts_to_run_indices)
         pending = sorted(scheduled)
         while pending:
             i = pending.pop(0)
-            for v in simulation_trace[i].outputs:
+            for v in simulation_trace[i].outputs - simulation_trace[i].taken_as_changed:
                 for p in range(i + 1, len(simulation_trace)):
                     if p in scheduled or v not in simulation_trace[p].outputs or v not in simulation_trace[p].inputs:
                         continue

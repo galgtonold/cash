@@ -147,6 +147,9 @@ class StatementOutcome(NamedTuple):
     files_stale: bool
     #: ``{path: mtime}`` of the files it depends on.
     file_deps: dict[str, float]
+    #: Those of *outputs* it is only taken to change, by a write into an
+    #: object no name in its text roots (``StatementEffects.taken_as_changed``).
+    taken_as_changed: frozenset[str] = frozenset()
 
 
 class _CacheLookup(NamedTuple):
@@ -1357,6 +1360,8 @@ class StatementLineage:
             )
             self._advance_rng(drawn, draw_key, virtual_lineage)
             virtual_lineage.update(seeded_unseen)
+            if effects.taken_as_changed:
+                return outcome._replace(taken_as_changed=effects.taken_as_changed & outcome.outputs)
             return outcome
         except (KeyError, TypeError, ValueError, OSError) as e:
             logger.error("[UPSTREAM] Error simulating statement '%s...': %s", stmt_code[:20], e)

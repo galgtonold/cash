@@ -4,6 +4,7 @@ import pytest
 
 from cash.notebook.cache_status import CacheStatus
 from cash.notebook.upstream import UpstreamChecker
+from cash.notebook.upstream.statement_lineage import StatementOutcome
 
 
 # Stands in for CodeAnalyzer inside the StatementLineage.apply side effect.
@@ -46,13 +47,13 @@ class TestIssueReproduction:
         # 2. Setup Memory Lineage (Actual)
         with patch.object(self.checker.simulator.statements, "apply") as mock_update:
             # Side effect for StatementLineage.apply(stmt, lineage, modules)
-            # Returns (outputs, lookup_time, files_stale, file_deps)
+            # Returns a StatementOutcome (outputs, lookup_time, files_stale, file_deps)
             def side_effect(stmt, lineage, modules, occurrence_index=0):
                 input_set, output_set = MockCodeAnalyzer.analyze_code_block(stmt)
                 # Update lineage dict in place
                 for out in output_set:
                     lineage[out] = f"hash_virtual_{out}"
-                return output_set, 0.0, False, {}  # 4 values: outputs, lookup_time, files_stale, file_deps
+                return StatementOutcome(output_set, 0.0, False, {})
 
             mock_update.side_effect = side_effect
 

@@ -952,6 +952,50 @@ class UpstreamChecker:
                 state.current_session_hashes[name] = sessions[name]
             trace_event("kept_live_binding", name=name, bound_in=at, repaired_in=repaired_at)
 
+    def _keep_what_a_rerun_took_as_changed(
+        self,
+        statements: list[str],
+        restored_info: list[ProcessResult],
+        lineages: dict[str, str],
+        codes: dict[str, str],
+    ) -> None:
+        """Put back the lineage, and the statement that made it, of each name
+        a re-run statement is only taken to change (``TraceEntry.
+        taken_as_changed``, NOTEBOOK-UNSEEN-WRITES) and nothing else the
+        repair ran or restored makes.
+
+        ``memo_list(9).append(4)``, re-run to rebuild ``l1``, records every
+        variable a write can change at its own lineage. ``l2``, which
+        ``push(l2, 5)`` below it changed, was left as it was, but its
+        lineage said the re-run made it: either the plan re-ran
+        ``push(l2, 5)`` too, appending its 5 a second time, or every check
+        after took ``l2`` for changed. Only where the live lineage was the
+        one a run from the top has where the cell starts
+        (``simulated_lineage``): the value is that one, but for what the
+        re-run may have changed inside it, which no lineage tells.
+        """
+        trace = self.simulator.last_trace or []
+        ran = set(statements)
+        taken: set[str] = set()
+        made: set[str] = set()
+        for entry in trace:
+            if entry.stmt_code in ran:
+                taken |= entry.taken_as_changed
+                made |= set(entry.outputs) - entry.taken_as_changed
+        if not taken:
+            return
+        for info in restored_info:
+            made |= set(info.get("restored_vars") or ())
+        state = self.tracking_state
+        for name in sorted(taken - made):
+            before = lineages.get(name)
+            if before is None or state.simulated_lineage.get(name) != before or name not in state.lineage:
+                continue
+            state.lineage.reset_to(name, before)
+            if name in codes:
+                state.executed_cell_codes[name] = codes[name]
+            trace_event("kept_lineage_taken_as_changed", name=name)
+
     def _place_repair_bindings(
         self,
         rebuilt: set[str],
@@ -1258,6 +1302,9 @@ class UpstreamChecker:
                 notebook_cells,
                 cell_code,
                 required_inputs,
+            )
+            self._keep_what_a_rerun_took_as_changed(
+                statements_to_reexecute, restored_info, lineages_before, codes_before
             )
             self._place_repair_bindings(rebuilt, cells_before, bound_by_before, notebook_cells, current_cell_idx)
             self.rng.label_rerun_metrics(executed_metrics, rng_rerun)

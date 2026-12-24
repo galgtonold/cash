@@ -792,7 +792,7 @@ class VirtualLineage:
         if callee_lineages or hidden_lineages:
             input_hashes = InputHashes(input_hashes, callee_lineages, hidden_lineages)
 
-        outputs, lookup_time, files_stale, stmt_file_deps = self.statements.apply(
+        outputs, lookup_time, files_stale, stmt_file_deps, taken_as_changed = self.statements.apply(
             stmt_code,
             virtual_lineage,
             virtual_modules,
@@ -815,7 +815,17 @@ class VirtualLineage:
 
         if outputs:
             produced_lineages = {out: virtual_lineage[out] for out in outputs if out in virtual_lineage}
-            sim.trace.append(TraceEntry(stmt_code, outputs, inputs, input_hashes, produced_lineages, files_stale))
+            sim.trace.append(
+                TraceEntry(
+                    stmt_code,
+                    outputs,
+                    inputs,
+                    input_hashes,
+                    produced_lineages,
+                    files_stale,
+                    taken_as_changed=taken_as_changed,
+                )
+            )
             if lookup_time > 0:
                 sim.stmt_lookup_times[stmt_code] = lookup_time
         else:
