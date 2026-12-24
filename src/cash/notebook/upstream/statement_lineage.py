@@ -96,6 +96,7 @@ from ..statement import is_control_body
 from ..statement.carrier_advances import reachable_generators
 from ..statement.derivation_edges import (
     apply_share_record,
+    bound_names,
     bump_derived_lineages,
     edges_among,
     own_share_edges,
@@ -1257,6 +1258,23 @@ class StatementLineage:
         the edges a run with these inputs linked (`share_record_at`), when
         no entry says.
         """
+        held = self.callables.decorated_held(virtual_lineage)
+        outcome = self._apply(stmt_code, virtual_lineage, virtual_modules, occurrence_index, own_edges)
+        if held:
+            # A call of a decorated function moves its name's lineage; the
+            # name still holds the same ``def`` (`carry_decorated`).
+            self.callables.carry_decorated(held, virtual_lineage, bound_names(parse_cached(stmt_code)))
+        return outcome
+
+    def _apply(
+        self,
+        stmt_code: str,
+        virtual_lineage: dict[str, str],
+        virtual_modules: set[str] | None,
+        occurrence_index: int,
+        own_edges: frozenset[tuple[str, str]] | None,
+    ) -> StatementOutcome:
+        """:meth:`apply`, but for what a decorated ``def`` is kept under."""
         try:
             if virtual_modules is None:
                 virtual_modules = set()
