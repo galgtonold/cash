@@ -20,6 +20,7 @@ from ...analysis.mutations import consumed_input_names
 from .._trace import trace_event
 from ..cache_key import statement_source_hash
 from ..call_key import TooMuchToLookThrough, holds_a_closure_with_state
+from ..callee_reach import module_state_names
 from ..consumables import is_consumable_unrestorable, is_stream, is_write_stream
 from ..held_functions import defined_again_held
 from ..helper_memos import holds_memo
@@ -961,7 +962,9 @@ class ReexecutionPlanner:
         into *draws_if_stream*: run only when the value the plan made moves
         as it is read (`_moved_by_reading`: a memo a call fills counts too,
         and a ``def`` under ``functools.lru_cache`` is known for one before
-        it runs). That call comes after every other pass, so none of them plans for a draw that may not run (``table.to_csv(OUT / ...)``
+        it runs) or, for a module an import loads afresh, when the
+        statement sets state on it (``a = lib.note(8)``). That call comes
+        after every other pass, so none of them plans for a draw that may not run (``table.to_csv(OUT / ...)``
         taken for a draw from a re-made ``OUT`` brought the backtest that
         makes ``table`` in), nor finds one planned that it needs to run. A draw that also changes, on top of what it
         finds, a name no statement above makes afresh (``lines.append(
@@ -984,9 +987,12 @@ class ReexecutionPlanner:
         for made_at in sorted(stmts_to_run_indices):
             entry = simulation_trace[made_at]
             if import_only(entry.stmt_code):
-                # A module, or a name taken from one: not made afresh here.
-                continue
-            for name in sorted(set(entry.outputs or ()) - set(entry.inputs or ())):
+                # A module, or a name taken from one: not made afresh here,
+                # unless the import loads it for the first time.
+                made = _modules_loaded_afresh(entry.stmt_code) if not sure_pass else set()
+            else:
+                made = set(entry.outputs or ()) - set(entry.inputs or ())
+            for name in sorted(made):
                 live = name in user_ns
                 # Known to move now: a live stream or memo, or a memo the
                 # ``def`` makes (`_defines_a_memo`); the rest only once made.
@@ -1952,7 +1958,8 @@ def redraw_check(
         if found is None:
             return True
         names, refused = found
-        streams = sorted(name for name in names if _moved_by_reading(user_ns.get(name)))
+        changed = _module_state_seen(stmt_code, names, user_ns)
+        streams = sorted(name for name in names if name in changed or _moved_by_reading(user_ns.get(name)))
         if streams and refused:
             raise _redraw_gap(stmt_code, streams[0])
         return bool(streams)
@@ -2094,6 +2101,38 @@ def _defines_a_memo(stmt_code: str, name: str) -> bool:
         if ast.unparse(target) in _MEMO_DECORATORS:
             return True
     return False
+
+
+def _modules_loaded_afresh(stmt_code: str) -> set[str]:
+    """The names an import-only *stmt_code* binds from a module that no
+    import has loaded yet (after a restart, every module of the user's):
+    run, it runs the module's top level, so the module's state is the one
+    it starts with, and each statement below changing it (``a =
+    lib.note(8)``) must run again before a reader of it, as a run from the
+    top runs them. A module already loaded is handed back as it stands."""
+    tree = parse_cached(stmt_code)
+    if tree is None:
+        return set()
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] not in sys.modules:
+                    names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            if node.module.split(".")[0] not in sys.modules:
+                names.update(alias.asname or alias.name for alias in node.names if alias.name != "*")
+    return names
+
+
+def _module_state_seen(stmt_code: str, names: Iterable[str], user_ns: Mapping[str, Any]) -> frozenset[str]:
+    """Those of *names* that see the state of a local module *stmt_code*
+    sets state on (`module_state_names`), asked once the plan has loaded
+    the module: ``lib``, and ``note`` taken from it."""
+    try:
+        return module_state_names(stmt_code, user_ns) & set(names)
+    except Exception:  # noqa: BLE001 - a user module's analysis may raise; the statement runs, as Run All runs it
+        return frozenset(names)
 
 
 def _holds_it(names: Iterable[str], user_ns: Mapping[str, Any], fn: Any) -> bool:
