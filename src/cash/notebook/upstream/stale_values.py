@@ -284,7 +284,16 @@ class StaleValueGuard:
                     if base_lineage is not None and self._written_above(var_name, notebook_cells, current_cell_idx):
                         base_lineage = None
                     if base_lineage is not None and live_lineage != base_lineage:
-                        if not self._kept_for_partner_below(var_name, live_value):
+                        # The value has the lineage the cells above leave it
+                        # with: what this cell starts from on a run from the
+                        # top. Its own last write moved the lineage past the
+                        # base it consumed, so a re-run holds a later one.
+                        # The text alone cannot tell: a second cell holding
+                        # ``box.add(0)`` took its first run for a re-run of
+                        # the first, rebuilt ``box`` with a new list, and an
+                        # alias ``l = box.items`` missed the change.
+                        from_above = virtual_lineage is not None and live_lineage == virtual_lineage.get(var_name)
+                        if not from_above and not self._kept_for_partner_below(var_name, live_value):
                             broken_vars.add(var_name)
                     else:
                         if upstream_inplace_mutated is None:
