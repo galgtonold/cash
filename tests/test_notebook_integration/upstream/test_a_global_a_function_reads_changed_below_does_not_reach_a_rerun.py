@@ -68,3 +68,23 @@ def test_the_changing_cell_run_again_with_every_step_stored(nb_runner):
     assert nb_runner.peek("t") == "\"{'k1': 12, 'k2': 1}\""
     nb_runner.run_cell(4)
     assert nb_runner.peek("t") == "\"{'k1': 12, 'k2': 1}\"", nb_runner.get_raw_output(4)
+
+
+def test_a_change_below_made_through_a_helper_run_alone_after_run_all(nb_runner):
+    """``set_k(0)`` changes ``CFG['k']`` in its body, so no cell spells the
+    change; the print cell run alone rebuilt ``t`` with ``add`` reading the
+    ``0`` and printed ``{'a': 6}``. Plain Python prints 12."""
+    cells = [
+        SETUP + "\ndef set_k(v):\n    CFG['k'] = v",
+        "t = {'a': add(6)}",
+        "set_k(0)",
+        "print('T', t)",
+        "t['b'] = 1",
+    ]
+    nb_runner.create_notebook(cells)
+    nb_runner.start_kernel()
+    nb_runner.run_all()
+    assert "T {'a': 12}" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+    nb_runner.run_cell(4)
+    assert "T {'a': 12, 'b': 1}" in nb_runner.get_output(4), nb_runner.get_raw_output(4)
+    assert "NOTEBOOK-REPAIR-GAP" in nb_runner.get_raw_output(4), nb_runner.get_raw_output(4)[-600:]

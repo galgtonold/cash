@@ -155,3 +155,22 @@ def test_a_log_the_class_keeps_itself_does_not_stop_the_repair(cash_magics, mock
     _run_all(cash_magics, cells)
     run_cash_cell(cash_magics, cells[3], cells=cells)
     assert mock_shell.user_ns["u"] == "{'a': 1}"
+
+
+def test_a_change_below_made_through_a_helper_is_refused(cash_magics, mock_shell):
+    """``set_k(0)`` below does ``CFG['k'] = 0`` in its body: the cell's text
+    never spells ``CFG``, yet the kernel holds the changed ``CFG``, and the
+    re-run of ``t = {'a': add(6)}`` read it: ``{'a': 6}`` where plain
+    Python has 12. Refused as for the change spelled in the cell."""
+    cells = [
+        SETUP + "\ndef set_k(v):\n    CFG['k'] = v",
+        "t = {'a': add(6)}",
+        "set_k(0)",
+        "u = repr(t)",
+        "t['b'] = 1",
+    ]
+    _run_all(cash_magics, cells)
+    assert mock_shell.user_ns["u"] == "{'a': 12}"
+    with pytest.raises(UpstreamRepairGap, match="CFG"):
+        run_cash_cell(cash_magics, cells[3], cells=cells)
+    assert mock_shell.user_ns["t"] == {"a": 12, "b": 1}
