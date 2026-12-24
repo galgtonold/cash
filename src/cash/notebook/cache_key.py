@@ -1424,6 +1424,33 @@ def compute_cache_key(
     if unmatched:
         stable = f"{source_hash}:{':'.join(input_hashes)}{occurrence_component}"
         _remember_draw_key(cache_key, f"{namespace}:draw:" + hashlib.sha256(stable.encode("utf-8")).hexdigest())
+    elif (
+        callee_deps
+        and namespace == "stmt"
+        and ctx.reads is not None
+        and ctx.virtual_lineage is not None
+        and not ctx.record_reads
+    ):
+        # The simulation's key: a draw moves the stream by the key the
+        # statement's last run had, with the callees' globals that run was
+        # keyed with, as its outputs' lineage carries them
+        # (``recorded_reads_lineage_component``). Keyed as the kernel holds
+        # them now, which a statement below changed in place (``CFG['k'] =
+        # 0`` under ``t = [add(6), next(stream)]``), the stream came out at
+        # another lineage than the run left it at, and the cell below had
+        # the drawing statement run again.
+        last_run = ctx.reads.callees_by_code.get(code)
+        if last_run is not None and list(last_run) != callee_deps:
+            ran_callees = f":callees:{':'.join(last_run)}" if last_run else ""
+            ran = (
+                f"{source_hash}:{':'.join(input_hashes)}{func_component}{module_component}"
+                f"{occurrence_component}{ran_callees}{callee_component}{reads}"
+            )
+            _remember_draw_key(cache_key, f"{namespace}:" + hashlib.sha256(ran.encode("utf-8")).hexdigest())
+    elif ctx.record_reads:
+        # The runtime's own key moves the stream by itself, whatever a
+        # simulation that built the same key noted above.
+        _DRAW_KEYS.pop(cache_key, None)
     if ctx.reads is not None:
         if reads:
             ctx.reads.by_key[cache_key] = reads

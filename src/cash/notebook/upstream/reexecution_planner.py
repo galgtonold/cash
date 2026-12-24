@@ -7,7 +7,7 @@ import logging
 import sys
 import textwrap
 import types
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from cash._user_attrs import has_attribute
@@ -17,6 +17,7 @@ from ...analysis.ast_util import parse_cached, walk_tree
 from ...analysis.cacheability import statement_writes_files
 from ...analysis.code_analyzer import CodeAnalyzer
 from ...analysis.mutations import consumed_input_names
+from ...tracking.randomness import rng_carrier_kind
 from .._trace import trace_event
 from ..cache_key import statement_source_hash
 from ..call_key import TooMuchToLookThrough, holds_a_closure_with_state
@@ -59,6 +60,61 @@ def _is_definition(code: str) -> bool:
     except (SyntaxError, ValueError):
         return False
     return len(body) == 1 and isinstance(body[0], (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+
+
+def _parts_used(tree: ast.AST | None, name: str) -> frozenset[str] | None:
+    """The first-level parts of the global *name* that *tree* touches: the
+    constant key of ``name['k']`` and the attribute of ``name.k``; None when
+    it uses *name* any other way (whole, as an argument, through a method of
+    its own such as ``name.update(...)``, under a key spelled at run time),
+    or when *tree* is None: any part then."""
+    if tree is None:
+        return None
+    parents: dict[int, ast.AST] = {}
+    for node in walk_tree(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+    parts: set[str] = set()
+    for node in walk_tree(tree):
+        if not (isinstance(node, ast.Name) and node.id == name):
+            continue
+        parent = parents.get(id(node))
+        if isinstance(node.ctx, ast.Load) and isinstance(parent, ast.Subscript) and parent.value is node:
+            key = parent.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, (str, int)) and not isinstance(key.value, bool):
+                parts.add(repr(key.value))
+                continue
+        elif isinstance(node.ctx, ast.Load) and isinstance(parent, ast.Attribute) and parent.value is node:
+            outer = parents.get(id(parent))
+            if not (isinstance(outer, ast.Call) and outer.func is parent):
+                parts.add("." + parent.attr)
+                continue
+        return None
+    return frozenset(parts)
+
+
+def _parts_read_by_defs(simulation_trace: list, i: int, functions: set[str], name: str) -> frozenset[str] | None:
+    """The parts of the global *name* (`_parts_used`) the bodies of the
+    notebook's *functions* touch, as the latest ``def`` of each above
+    statement *i* spells them; None when one of them uses it whole, or
+    when no such ``def`` spells it at all (what reads it is not seen)."""
+    found: set[str] = set()
+    seen = False
+    for function in sorted(functions):
+        p = latest_producer(simulation_trace, function, before=i)
+        if p is None or not _is_definition(simulation_trace[p].stmt_code):
+            continue
+        tree = parse_cached(textwrap.dedent(strip_markers(simulation_trace[p].stmt_code)))
+        if tree is None:
+            return None
+        if not any(isinstance(node, ast.Name) and node.id == name for node in walk_tree(tree)):
+            continue
+        parts = _parts_used(tree, name)
+        if parts is None:
+            return None
+        seen = True
+        found |= parts
+    return frozenset(found) if seen else None
 
 
 def _is_control_code(code: str) -> bool:
@@ -326,6 +382,9 @@ class ReexecutionPlanner:
             or self._past_a_forward_read(stmts_to_run_indices, simulation_trace, check)
             or self._writes_what_was_defined_again(stmts_to_run_indices, simulation_trace)
             or self._reads_a_setting_changed_since(stmts_to_run_indices, simulation_trace)
+            or self._calls_on_a_global_changed_below(
+                stmts_to_run_indices, simulation_trace, virtual_lineage, virtual_modules
+            )
         )
         if gap is not None:
             raise gap
@@ -572,6 +631,121 @@ class ReexecutionPlanner:
                 after=True,
             )
         return None
+
+    def _calls_on_a_global_changed_below(
+        self,
+        stmts_to_run_indices: list[int],
+        simulation_trace: list,
+        virtual_lineage: dict[str, str],
+        virtual_modules: set[str],
+    ) -> UpstreamRepairGap | None:
+        """The gap, when the plan re-runs a statement whose called functions
+        read a global at another version than a run from the top gives
+        them there: one a statement below it changed, which the plan does
+        not undo first.
+
+        `_unclosed_read` asks it of the names a statement spells; a function
+        reads its globals when it is called, so ``t = {'a': add(6)}``, with
+        ``add`` returning ``x + CFG['k']``, reads ``CFG`` too. A cell below
+        that set ``CFG['k'] = 0`` left the kernel with the later version, and
+        the re-run gave 6 where every plain run has 12. A global bound anew
+        below (``K = 0``) has its producers re-run around the reader
+        (`_complete_shadowed_var_producers`); one changed in place does not.
+        Refused only on evidence: the version the kernel holds is the one a
+        statement below the re-run one made, that statement is not the
+        re-run one itself, and its text does not change only parts of the
+        global that the functions' definitions never read (``C['t'].append(1)``
+        below a function reading ``C['r']``: `_parts_used`). A generator or
+        an iterator is left to the passes that redraw it, and a module
+        carries its own key.
+        """
+        if not stmts_to_run_indices:
+            return None
+        live = self.tracking_state.variable_lineage
+        user_ns = self._user_ns()
+        holds: dict[str, str | None] = {}
+        for i in stmts_to_run_indices:
+            entry = simulation_trace[i]
+            if not _is_definition(entry.stmt_code):
+                named = set(entry.inputs or ())
+                outputs = set(entry.outputs or ())
+                try:
+                    callee = self.callables.callee_globals(named, virtual_lineage, virtual_modules or set())
+                except (TypeError, ValueError, AttributeError, RecursionError):
+                    callee = set()
+                reached = named | callee
+                for name in sorted(callee - named - outputs):
+                    gap = self._callee_read_gap(simulation_trace, i, name, reached, holds, live, user_ns)
+                    if gap is not None:
+                        return gap
+            imports = import_only(entry.stmt_code)
+            for name in entry.outputs or ():
+                holds[name] = None if imports else (entry.produced_lineages or {}).get(name)
+        return None
+
+    @staticmethod
+    def _callee_read_gap(
+        simulation_trace: list,
+        i: int,
+        name: str,
+        reached: set[str],
+        holds: Mapping[str, str | None],
+        live: Mapping[str, str],
+        user_ns: Mapping[str, Any],
+    ) -> UpstreamRepairGap | None:
+        """`_calls_on_a_global_changed_below` for the global *name* the
+        callees of re-run statement *i* read; *reached* names the functions
+        the statement reaches, its own names among them."""
+        if name not in user_ns:
+            return None
+        value = user_ns[name]
+        if (
+            isinstance(value, (types.ModuleType, Iterator))
+            or rng_carrier_kind(value) is not None
+            or callable(value)
+            or isinstance(value, type)
+        ):
+            return None
+        p = latest_producer(simulation_trace, name, before=i)
+        consumed = (simulation_trace[p].produced_lineages or {}).get(name) if p is not None else None
+        if consumed is None:
+            return None
+        if name in holds:
+            return None  # the plan re-runs a statement making it above the reader
+        have = live.get(name)
+        if have is None or have == consumed:
+            return None
+        setter = next(
+            (
+                j
+                for j in range(len(simulation_trace) - 1, i, -1)
+                if (simulation_trace[j].produced_lineages or {}).get(name) == have
+            ),
+            None,
+        )
+        if setter is None:
+            return None
+        entry, below = simulation_trace[i], simulation_trace[setter]
+        # Spelled apart: ``C['t'].append(1)`` below, and the functions read
+        # only ``C['r']``. A re-run reads what a run from the top reads.
+        changed = _parts_used(parse_cached(strip_markers(below.stmt_code)), name)
+        read = _parts_read_by_defs(simulation_trace, i, reached, name) if changed else None
+        if changed and read is not None and changed.isdisjoint(read):
+            return None
+        logger.debug("[UPSTREAM] Plan re-runs [%s], whose callees read %r as [%s] below left it", i, name, setter)
+        return UpstreamRepairGap(
+            f"Cash would re-run {entry.stmt_code.splitlines()[0][:60]!r}, whose functions read {name!r} "
+            "as a statement below it changed it",
+            stmt_code=entry.stmt_code,
+            error_text=(
+                f"the functions it calls would read {name!r} as a statement below it changed it, "
+                "not as a run from the top has it there"
+            ),
+            producer=below.stmt_code,
+            cell_no=below.cell + 1 if below.cell >= 0 else None,
+            planned=True,
+            after=True,
+        )
 
     @staticmethod
     def _defined_again_gap(simulation_trace: list, i: int, name: str, held: str) -> UpstreamRepairGap | None:

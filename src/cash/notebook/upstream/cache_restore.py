@@ -29,7 +29,7 @@ from ...tracking.env_reads import environment_unchanged
 from ...tracking.file_dep_snapshot import snapshot_is_fresh
 from .. import shadow as _shadow
 from ..anchors import link_anchors, resolve_anchors
-from ..cache_key import compute_cache_key
+from ..cache_key import called_function_globals, compute_cache_key
 from ..cache_status import CacheStatus
 from ..call_refs import resolve_call_refs
 from ..control_structures import is_control_structure
@@ -620,8 +620,15 @@ class CacheRestorer:
                 stmt_code, parse_cached(stmt_code), virtual_modules, bound_above=virtual_lineage
             )
             outputs |= effects.callee_globals
-            unresolved = inputs & (broken_vars - resolved_by_cache - needed_first)
-            if not unresolved:
+            pending = broken_vars - resolved_by_cache - needed_first
+            unresolved = inputs & pending
+            # And what the functions it calls read, run on a miss before a
+            # later statement's hit restores it: ``t = [add(6),
+            # next(stream)]`` reads the ``CFG`` that ``CFG['k'] = 0`` below
+            # it in the cell changes. Taken as restored by that hit, the cell
+            # ran ``add`` on the changed value.
+            through = (self._read_through_callees(inputs) & pending) - unresolved
+            if not unresolved and not through:
                 continue
 
             # Probe the cache's metadata only: nothing is restored here.
@@ -645,7 +652,7 @@ class CacheRestorer:
                 or not CacheProbe.files_fresh(self.probe.entry_files(metadata), memo_key=cache_key)
                 or self._lookup_refuses(metadata, self._statement_ttl(raw_cell, node, inputs))
             ):
-                needed_first |= unresolved
+                needed_first |= unresolved | through
                 continue
 
             # Cache hit! Its restore puts back what its entry recorded,
@@ -684,6 +691,14 @@ class CacheRestorer:
                 resolved_by_cache,
                 broken_vars,
             )
+
+    def _read_through_callees(self, inputs: set[str]) -> set[str]:
+        """The notebook names the functions among *inputs* read when called
+        (`called_function_globals`); none when they cannot be told."""
+        try:
+            return called_function_globals(inputs, self.shell.user_ns)
+        except (TypeError, ValueError, AttributeError, RecursionError):
+            return set()
 
     def _statement_ttl(self, raw_cell: str, node: ast.stmt, inputs: set[str]) -> int | None:
         """The TTL the statement's lookup applies: the cell's, or its own
