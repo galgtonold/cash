@@ -16,7 +16,7 @@ yourself. Figures on this page are derived from the repository by
 ## The suites
 
 **<!-- docnum:tests_total -->~34,050<!-- /docnum --> tests** in
-<!-- docnum:test_files -->~3,180<!-- /docnum --> files:
+<!-- docnum:test_files -->~3,190<!-- /docnum --> files:
 
 | Suite | Size | What it covers |
 |---|---|---|
