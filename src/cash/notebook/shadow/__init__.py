@@ -36,7 +36,6 @@ import functools
 import json
 import os
 import sys
-import tempfile
 import threading
 import time
 import types
@@ -46,6 +45,7 @@ from typing import Any
 from cash._user_attrs import attribute_or, instance_of
 
 from ..._type_memo import class_module, class_qualname
+from ...backends.cache_dir import SHADOW_DIRNAME
 from ...tracking.process_registries import register_atexit, unregister_atexit
 
 __all__ = ["SHADOW", "Shadow", "disable", "enable", "requested", "status"]
@@ -170,14 +170,21 @@ class Shadow:
             self.recorder.reclassify()
         self.lineage = lineage
         if self.dir is None:
-            base = None
+            # The traces live beside the entries they vouch for, in the
+            # cache's own folder, or nowhere: a cache with no folder of its
+            # own keeps them in memory. ``local_dir`` is a property; called,
+            # it raised, and every notebook's traces went to one
+            # ``<tempdir>/shadow`` shared by every cache, project and Python
+            # on the machine. A trace another process wrote there under the
+            # same key (the same statement in another notebook, another
+            # environment, a kernel with other library settings) then
+            # decided whether this one's entry was served: a restart's hit
+            # came and went with what other processes had run.
             try:
-                base = backend.local_dir()
-            except Exception:  # noqa: BLE001 - no local folder: shadow keeps its log elsewhere
+                base = backend.local_dir
+            except Exception:  # noqa: BLE001 - a backend that cannot say: no folder
                 base = None
-            if not base:
-                base = os.environ.get("CASH_CACHE_DIR") or tempfile.gettempdir()
-            self.dir = os.path.join(base, "shadow")
+            self.dir = os.path.join(base, SHADOW_DIRNAME) if isinstance(base, str) and base else None
 
     def _ensure_loaded(self) -> None:
         if self._loaded or self.dir is None:
