@@ -10,7 +10,9 @@ planned to run if ``s`` turned out a stream, and an object holding one was
 not taken for one, so ``b`` came out 5. The same for a generator kept on an
 object, a stream in a dict, a stream kept by an object of a class of the
 user's module, and a draw through a class whose ``__init__`` calls a
-generator function of the notebook's.
+generator function of the notebook's. And an object the cache gave back
+after a restart, or the statement that set its stream, stands where it
+was made, as one made again does: the draws above the cell run again.
 
 ``import lib`` and ``def f(v): lib.FACTOR = v``, then ``a = lib.scale(3)``,
 ``f(5)``, ``b = lib.scale(3)``: Run All gives ``b`` 15. Run alone, ``f(5)``
@@ -115,6 +117,43 @@ KEPT = {
     ),
     "an iterator kept on an object of a class of the user's module": (
         [IMPORT, "s = lib.Stream()", "a = s.take()", "b = s.take()"],
+        "out = b",
+    ),
+}
+
+#: An object keeping a stream made or set by a statement slow enough to be
+#: stored, so that after a restart with the cache still holding it (the
+#: in-memory tier this process keeps) it comes back from the cache rather
+#: than run again: what made the iterator set on an object fail on a
+#: loaded machine.
+STORED = {
+    "an iterator set on an object by a stored statement": (
+        [
+            "import time\nclass Box:\n    pass\nbox = Box()\nbox.it = (time.sleep(0.6), iter(range(5, 40)))[1]",
+            "a = next(box.it)",
+            "b = next(box.it)",
+        ],
+        "out = b",
+    ),
+    "an iterator set on an object a stored statement made": (
+        [
+            "import time\nclass Box:\n    pass\nbox = (time.sleep(0.6), Box())[1]\nbox.it = iter(range(5, 40))",
+            "a = next(box.it)",
+            "b = next(box.it)",
+        ],
+        "out = b",
+    ),
+    "an iterator kept by an object a stored statement made": (
+        [
+            "import time\nclass S:\n    def __init__(self):\n        time.sleep(0.6)\n"
+            "        self.it = iter(range(5, 40))\n    def take(self):\n        return next(self.it)\ns = S()",
+            "a = s.take()",
+            "b = s.take()",
+        ],
+        "out = b",
+    ),
+    "an iterator kept in a dict a stored statement made": (
+        ["import time\nd = (time.sleep(0.6), {'it': iter(range(5, 40))})[1]", "a = next(d['it'])", "b = next(d['it'])"],
         "out = b",
     ),
 }
@@ -257,6 +296,17 @@ def test_a_draw_above_from_a_stream_an_object_keeps_runs_before_the_cell(cash_ma
     expected = _run_all_plain(cells)
 
     start(cash_magics, cells)
+
+    assert cash_magics.shell.user_ns["out"] == expected
+
+
+@pytest.mark.parametrize("case", sorted(STORED))
+def test_a_draw_above_from_a_stream_an_object_the_cache_gives_back_keeps_runs_again(cash_magics, case):
+    above, reader = STORED[case]
+    cells = [*above, reader]
+    expected = _run_all_plain(cells)
+
+    _after_a_restart(cash_magics, cells)
 
     assert cash_magics.shell.user_ns["out"] == expected
 

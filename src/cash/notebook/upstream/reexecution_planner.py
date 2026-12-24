@@ -1018,7 +1018,10 @@ class ReexecutionPlanner:
                 # unless the import loads it for the first time.
                 made = _modules_loaded_afresh(entry.stmt_code) if not sure_pass else set()
             else:
-                made = set(entry.outputs or ()) - set(entry.inputs or ())
+                outputs, inputs = set(entry.outputs or ()), set(entry.inputs or ())
+                # ``box.it = iter(...)`` sets a stream afresh on what it
+                # stores on, as ``it = iter(...)`` binds one.
+                made = (outputs - inputs) | {name for name in outputs & inputs if _sets_on(entry.stmt_code, name)}
             for name in sorted(made):
                 live = name in user_ns
                 # Known to move now: a live stream or memo, or a memo the
