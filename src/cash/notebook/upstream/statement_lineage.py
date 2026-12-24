@@ -1258,12 +1258,12 @@ class StatementLineage:
         the edges a run with these inputs linked (`share_record_at`), when
         no entry says.
         """
-        held = self.callables.decorated_held(virtual_lineage)
+        held = self.callables.held_defs(virtual_lineage)
         outcome = self._apply(stmt_code, virtual_lineage, virtual_modules, occurrence_index, own_edges)
         if held:
-            # A call of a decorated function moves its name's lineage; the
-            # name still holds the same ``def`` (`carry_decorated`).
-            self.callables.carry_decorated(held, virtual_lineage, bound_names(parse_cached(stmt_code)))
+            # A call of a ``@cash.cache`` function, or ``f.tag = 1``, moves
+            # the name's lineage; it still holds the same function (`carry_defs`).
+            self.callables.carry_defs(held, virtual_lineage, bound_names(parse_cached(stmt_code)))
         return outcome
 
     def _apply(
@@ -1274,7 +1274,7 @@ class StatementLineage:
         occurrence_index: int,
         own_edges: frozenset[tuple[str, str]] | None,
     ) -> StatementOutcome:
-        """:meth:`apply`, but for what a decorated ``def`` is kept under."""
+        """:meth:`apply`, but for the functions it keeps under a moved lineage."""
         try:
             if virtual_modules is None:
                 virtual_modules = set()
