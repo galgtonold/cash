@@ -2412,7 +2412,12 @@ def redraw_check(
     then (:class:`UpstreamRepairGap`) when it cannot be run again. One that
     makes what such a draw reads (*inputs_of_draws*) runs when one of its
     draws may: that draw's answer once what it asks about is made, and yes
-    before (``k = 2`` above ``stream = iter(...)``)."""
+    before (``k = 2`` above ``stream = iter(...)``), unless it changes a
+    module itself. That one waits, as a run of the cell alone leaves it out
+    when no draw turns out to need it (``box = Box(lib.note(1))`` above ``b
+    = 1``, ``box.items.append(b)`` drawing from ``b`` only if it is a
+    stream), and a draw that then runs without it is refused."""
+    held_back: set[str] = set()
 
     def should_run(stmt_code: str) -> bool:
         found = draws_if_stream.get(stmt_code)
@@ -2420,10 +2425,46 @@ def redraw_check(
         if found is None and made_for is None:
             return True
         if found is not None and _draw_runs(stmt_code, found, user_ns, refuse=True):
+            waited = sorted(code for code in held_back if stmt_code in (inputs_of_draws or {}).get(code, ()))
+            if waited:
+                raise _held_back_gap(stmt_code, waited[0])
             return True
-        return any(_draw_may_run(draw, draws_if_stream.get(draw), user_ns) for draw in sorted(made_for or ()))
+        answers = [_draw_told(draw, draws_if_stream.get(draw), user_ns) for draw in sorted(made_for or ())]
+        if any(answers):
+            return True
+        if None not in answers:
+            return False
+        if _sets_module_state(stmt_code, user_ns):
+            held_back.add(stmt_code)
+            return False
+        return True
 
     return should_run
+
+
+def _sets_module_state(stmt_code: str, user_ns: Mapping[str, Any]) -> bool:
+    """Whether *stmt_code* changes a local module the kernel holds by now
+    (`module_state_names`): ``box = Box(lib.note(1))``."""
+    try:
+        return bool(module_state_names(stmt_code, user_ns))
+    except Exception:  # noqa: BLE001 - a user module's analysis may raise; the statement runs, as it did before
+        return False
+
+
+def _held_back_gap(stmt_code: str, producer_code: str) -> UpstreamRepairGap:
+    """The gap for a draw that runs after `redraw_check` held back
+    *producer_code*, which changes a module and makes what the draw reads."""
+    return UpstreamRepairGap(
+        f"Cash would re-run {stmt_code.splitlines()[0][:60]!r} without {producer_code.splitlines()[0][:60]!r}",
+        stmt_code=stmt_code,
+        error_text=(
+            f"it reads what {producer_code.splitlines()[0][:60]!r} makes, which changes a module and was left out"
+            " before cash could tell the re-run was needed"
+        ),
+        producer=producer_code.splitlines()[0][:60],
+        cell_no=None,
+        planned=True,
+    )
 
 
 def _draw_runs(stmt_code: str, found: tuple[frozenset[str], bool], user_ns: Mapping[str, Any], *, refuse: bool) -> bool:
@@ -2584,23 +2625,23 @@ def _function_source(fn: types.FunctionType) -> str | None:
     return live_function_source("fn", {"fn": fn})
 
 
-def _draw_may_run(stmt_code: str, found: tuple[frozenset[str], bool] | None, user_ns: Mapping[str, Any]) -> bool:
+def _draw_told(stmt_code: str, found: tuple[frozenset[str], bool] | None, user_ns: Mapping[str, Any]) -> bool | None:
     """Whether the draw *stmt_code* may run, asked before it comes: not when
     what it draws from is made by now and moves not as it is read, and, for
     a module, every name it reads is made (``f`` of ``a = f(8)``) and its
-    call sets no state on it. Yes when it cannot be told yet."""
+    call sets no state on it. None when it cannot be told yet."""
     if found is None:
         return True
     names, _ = found
     if any(name not in user_ns for name in names):
-        return True
+        return None
     if any(isinstance(user_ns[name], types.ModuleType) for name in names):
         try:
             roots = {root for root, _ in names_read(stmt_code)}
         except Exception:  # noqa: BLE001 - a statement that cannot be read is taken to run, as Run All runs it
             return True
         if any(root not in user_ns and not has_attribute(builtins, root) for root in roots):
-            return True
+            return None
     return _draw_runs(stmt_code, found, user_ns, refuse=False)
 
 
