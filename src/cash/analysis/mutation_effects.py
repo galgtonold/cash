@@ -40,7 +40,7 @@ from ..value_types import BUILTIN_NAMES
 from .aliases import aliased_sources
 from .analysis_budget import ANALYSIS_BUDGET_REASON, AnalysisBudgetExceeded, no_analysis_budget
 from .annotations import extract_annotations_for_statements
-from .ast_util import called_names, parse_cached, walk_tree
+from .ast_util import called_names, copy_tree, parse_cached, walk_tree
 from .cacheability import analyze_statement
 from .cacheability_decision import analysis_failed, receiver_is_identity_coupled
 from .callee_effects import (
@@ -99,6 +99,9 @@ __all__ = [
     "NotebookSources",
     "ReceiverClasses",
     "StatementEffects",
+    "attribute_root",
+    "calls_through_bound_methods",
+    "cell_bound_methods",
     "cell_effects",
     "captured_call_receiver_names",
     "captured_call_receivers",
@@ -229,6 +232,78 @@ def cell_definitions(code: str, kinds: type | tuple[type, ...]) -> tuple[tuple[s
             except (ValueError, AttributeError):
                 continue
     return tuple(found)
+
+
+@functools.lru_cache(maxsize=8192)
+def cell_bound_methods(code: str) -> tuple[tuple[str, str], ...]:
+    """``(name, attribute)`` of each top-level ``name = receiver.method`` in
+    the cell *code*, in order, the attribute as its source: an attribute
+    reached from a variable without a call on the way (``put =
+    bag.append``, ``f = s.inner.up``, ``g = rs[0].up``). Called, such a
+    name makes the method call the attribute spells
+    (`calls_through_bound_methods`)."""
+    tree = parse_cell_source(code)
+    found = []
+    for node in tree.body if tree is not None else ():
+        if not (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Attribute)
+            and attribute_root(node.value) is not None
+        ):
+            continue
+        try:
+            found.append((node.targets[0].id, ast.unparse(node.value)))
+        except (ValueError, AttributeError):
+            continue
+    return tuple(found)
+
+
+def attribute_root(node: ast.expr) -> str | None:
+    """The variable the attribute or item *node* is reached from with no
+    call on the way: ``s`` for ``s.inner.up`` and ``rs[0].up``; else None."""
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def calls_through_bound_methods(tree: ast.Module | None, bound: Mapping[str, str]) -> ast.Module | None:
+    """*tree* with each call of a name of *bound* spelt as the method call it
+    makes: ``put(3)`` as ``bag.append(3)`` for ``{'put': 'bag.append'}``.
+    None when *tree* calls none of them, or binds one itself (``put =
+    other.append``, ``[put(x) for put in fs]``): what it calls then is not
+    what *bound* says.
+
+    A bound method kept under a name changes its receiver when called, and
+    the call's text names only the name: the receiver rules
+    (`classify_receivers`) read the call spelt out as theirs."""
+    if tree is None or not bound:
+        return None
+    stored = {node.id for node in walk_tree(tree) if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)}
+    names = {name: source for name, source in bound.items() if name not in stored}
+    calls = [
+        node
+        for node in walk_tree(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in names
+    ]
+    if not calls:
+        return None
+    methods: dict[str, ast.expr] = {}
+    for name in {call.func.id for call in calls}:
+        parsed = parse_cached(names[name])
+        if parsed is None or len(parsed.body) != 1 or not isinstance(parsed.body[0], ast.Expr):
+            return None
+        methods[name] = parsed.body[0].value
+
+    class _SpellOut(ast.NodeTransformer):
+        def visit_Call(self, node: ast.Call) -> ast.AST:
+            self.generic_visit(node)
+            if isinstance(node.func, ast.Name) and node.func.id in methods:
+                node.func = copy_tree(methods[node.func.id])
+            return node
+
+    return ast.fix_missing_locations(_SpellOut().visit(copy_tree(tree)))
 
 
 class NotebookSources:
