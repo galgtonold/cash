@@ -10,12 +10,14 @@ import types
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
-from cash._user_attrs import has_attribute
+from cash._user_attrs import has_attribute, own_dict, static_attr
 from cash.control_markers import iteration_digest, strip_markers
 
 from ...analysis.ast_util import parse_cached, walk_tree
 from ...analysis.cacheability import statement_writes_files
+from ...analysis.callee_effects import params_mutated_in_function, positional_param_names, resolve_function_def
 from ...analysis.code_analyzer import CodeAnalyzer
+from ...analysis.mutation_effects import live_function_source
 from ...analysis.mutations import consumed_input_names
 from ...tracking.randomness import rng_carrier_kind
 from .._trace import trace_event
@@ -1201,7 +1203,13 @@ class ReexecutionPlanner:
                 # Known to move now: a live stream or memo, or a memo the
                 # ``def`` makes (`_defines_a_memo`); the rest only once made.
                 sure = _moved_by_reading(user_ns[name]) if live else _defines_a_memo(entry.stmt_code, name)
-                if sure != sure_pass or (live and not sure_pass):
+                # A live value that does not move as it is read (``s = S()``
+                # the cache gave back, keeping ``self.xs = [1, 2, 3]``) is
+                # still changed by a call handing it to a method or function
+                # whose body changes it in place (``a = s.take()`` popping
+                # from ``self.xs``): those draws run, the others stay out.
+                changers_only = live and sure_pass and not sure
+                if (sure != sure_pass and not changers_only) or (live and not sure_pass):
                     continue
                 end = next(
                     (
@@ -1226,6 +1234,7 @@ class ReexecutionPlanner:
                     if (j not in scheduled or (draws_if_stream is not None and j in draws_if_stream))
                     and simulation_trace[j].stmt_code not in restored_codes
                     and (_draws(simulation_trace[j], name) or _calls_into(simulation_trace, j, name))
+                    and (not changers_only or _changed_by_its_calls(simulation_trace[j].stmt_code, name, user_ns))
                 ]
                 if not drawers:
                     continue
@@ -2325,10 +2334,157 @@ def _draw_runs(stmt_code: str, found: tuple[frozenset[str], bool], user_ns: Mapp
     the gap is raised for one that would and cannot be run again."""
     names, refused = found
     changed = _module_state_seen(stmt_code, names, user_ns)
-    streams = sorted(name for name in names if name in changed or _moved_by_reading(user_ns.get(name)))
+    streams = sorted(
+        name
+        for name in names
+        if name in changed or _moved_by_reading(user_ns.get(name)) or _changed_by_its_calls(stmt_code, name, user_ns)
+    )
     if streams and refused and refuse:
         raise _redraw_gap(stmt_code, streams[0])
     return bool(streams)
+
+
+#: How many methods `_changes_self_through_its_methods` follows through ``self.m()``.
+_METHODS_FOLLOWED = 32
+
+
+def _changed_by_its_calls(stmt_code: str, name: str, user_ns: Mapping[str, Any]) -> bool:
+    """Whether *stmt_code* hands *name*, or what it holds, to a function or
+    method of the user's whose body changes that parameter in place, asked
+    once the plan has made the callable and *name*: ``a = s.take()`` with
+    ``take`` returning ``self.xs.pop(0)``, ``a = take(s)`` with ``def
+    take(o): return o.xs.pop(0)``. The statement's text does not change
+    *name*, the callable's does, so a run from the top leaves *name* changed
+    for the statement below as a draw from a stream does (``a = s.take()``
+    left out handed ``b = s.take()`` the 1 a run gives ``a``)."""
+    tree = parse_cached(textwrap.dedent(stmt_code))
+    if tree is None:
+        return False
+    for call in walk_tree(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        try:
+            found = _user_callee(call.func, user_ns)
+        except Exception:  # noqa: BLE001 - a user object's lookups may raise; the draw is told by its value alone
+            continue
+        if found is None:
+            continue
+        fdef, dotted, receiver = found
+        try:
+            mutated = params_mutated_in_function(
+                fdef, lambda callee: live_function_source(callee, user_ns), frozenset({dotted})
+            )
+            if receiver is not None and _changes_self_through_its_methods(fdef, receiver[1]):
+                mutated = mutated | {positional_param_names(fdef)[0]}
+        except Exception:  # noqa: BLE001 - a body that cannot be read leaves the draw to its value
+            continue
+        if not mutated:
+            continue
+        params = positional_param_names(fdef)
+        handed: list[tuple[str, ast.expr]] = []
+        if receiver is not None:
+            if not params:
+                continue
+            handed.append((params[0], receiver[0]))
+            params = params[1:]
+        for param, arg in zip(params, call.args):
+            if isinstance(arg, ast.Starred):
+                break
+            handed.append((param, arg))
+        handed.extend((kw.arg, kw.value) for kw in call.keywords if kw.arg is not None)
+        if any(param in mutated and _rooted_at(arg, name) for param, arg in handed):
+            return True
+    return False
+
+
+def _rooted_at(node: ast.expr, name: str) -> bool:
+    """Whether *node* is *name* or an attribute or an item reached from it
+    (``s``, ``s.inner``, ``s.parts[0]``)."""
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        node = node.value
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def _dotted_name(node: ast.expr) -> str | None:
+    """``s.inner.take`` for that chain of attributes on a name, else None."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([node.id, *reversed(parts)])
+
+
+def _user_callee(
+    func: ast.expr, user_ns: Mapping[str, Any]
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, tuple[ast.expr, Any] | None] | None:
+    """The ``def`` of the user's function *func* calls, by the kernel's
+    values, its dotted name, and, for a method called on an instance, the
+    receiver's node and value (its first parameter); None for any other
+    callee. Read without running code of the user's (`static_attr`)."""
+    dotted = _dotted_name(func)
+    if dotted is None:
+        return None
+    fdef = resolve_function_def(dotted, lambda callee: live_function_source(callee, user_ns))
+    if fdef is None:
+        return None
+    if not isinstance(func, ast.Attribute):
+        return fdef, dotted, None
+    head, *attrs = dotted.split(".")
+    owner = user_ns.get(head)
+    for attr in attrs[:-1]:
+        owner = static_attr(owner, attr)
+    if isinstance(owner, (type, types.ModuleType)):
+        return fdef, dotted, None
+    held = own_dict(owner)
+    if held is not None and attrs[-1] in held:
+        return fdef, dotted, None
+    if type(static_attr(owner, attrs[-1])) is not types.FunctionType:
+        return None
+    return fdef, dotted, (func.value, owner)
+
+
+def _changes_self_through_its_methods(fdef: ast.FunctionDef | ast.AsyncFunctionDef, receiver: Any) -> bool:
+    """Whether the method *fdef*, called on *receiver*, calls a method of
+    *receiver*'s own (``self.drop()``) whose body changes ``self`` in place,
+    followed through such calls."""
+    pending = [fdef]
+    seen: set[str] = set()
+    while pending and len(seen) < _METHODS_FOLLOWED:
+        current = pending.pop()
+        params = positional_param_names(current)
+        if not params:
+            continue
+        own = params[0]
+        for node in walk_tree(current):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == own
+            ):
+                continue
+            method = node.func.attr
+            if method in seen:
+                continue
+            seen.add(method)
+            fn = static_attr(type(receiver), method, None)
+            if type(fn) is not types.FunctionType:
+                continue
+            callee = resolve_function_def(method, lambda _name, fn=fn: _function_source(fn))
+            if callee is None:
+                continue
+            names = positional_param_names(callee)
+            if names and names[0] in params_mutated_in_function(callee):
+                return True
+            pending.append(callee)
+    return False
+
+
+def _function_source(fn: types.FunctionType) -> str | None:
+    """The source of the user's function *fn*, or None (`live_function_source`)."""
+    return live_function_source("fn", {"fn": fn})
 
 
 def _draw_may_run(stmt_code: str, found: tuple[frozenset[str], bool] | None, user_ns: Mapping[str, Any]) -> bool:
