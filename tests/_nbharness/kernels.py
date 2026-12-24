@@ -64,6 +64,34 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 # write is rarely what decides; a test about the write cost pins its own.
 os.environ.setdefault("CASH_TEST_WRITE_MIB_PER_S", "1024")
 
+#: The checkout this harness belongs to: its root holds the repository's own
+#: top-level packages (``tests``, ``tools``, ``benchmarks``).
+_CHECKOUT_ROOT = os.path.normcase(os.path.abspath(Path(__file__).resolve().parents[2]))
+
+
+def kernel_env() -> dict[str, str]:
+    """The environment a test kernel is launched with: this process's, with
+    the checkout's root taken off ``PYTHONPATH``.
+
+    A local run sets ``PYTHONPATH=<checkout>/src:<checkout>`` so the kernel
+    loads the cash under test. ``PYTHONPATH`` entries come ahead of the
+    kernel's ``''`` (its working directory, the notebook's folder) on
+    ``sys.path``, so the root's own packages shadowed the notebook's modules
+    of the same name: a test's ``tools.py`` imported as the repository's
+    ``tools/`` package (``module 'tools' has no attribute 'stamp'``), fresh
+    or warm kernel alike. A user's kernel has no cash checkout on its path,
+    and CI's (an editable install) does not either.
+    """
+    env = dict(os.environ)
+    entries = env.get("PYTHONPATH")
+    if entries:
+        kept = [e for e in entries.split(os.pathsep) if e and os.path.normcase(os.path.abspath(e)) != _CHECKOUT_ROOT]
+        if kept:
+            env["PYTHONPATH"] = os.pathsep.join(kept)
+        else:
+            env.pop("PYTHONPATH")
+    return env
+
 
 def kernelspec_mismatch(argv, executable) -> str | None:
     """The kernelspec comparison, split out so it is directly testable.
@@ -457,7 +485,7 @@ class _WarmKernel:
             # kernels boot at once across all workers.
             with _boot_throttle():
                 try:
-                    km.start_kernel()
+                    km.start_kernel(env=kernel_env())
                     kc = km.client()
                     kc.start_channels()
                     _the_test_runs_own(kc.hb_channel)

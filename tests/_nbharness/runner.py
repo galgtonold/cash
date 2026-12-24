@@ -21,6 +21,7 @@ from tests._nbharness.kernels import (
     _make_async_runner,
     _the_test_runs_own,
     _WarmKernel,
+    kernel_env,
 )
 
 # Pin cash's cost thresholds so a caching DECISION stops depending on how busy
@@ -404,7 +405,7 @@ class NotebookTestRunner:
                 km = self.client.create_kernel_manager()
                 self.client.km = km
                 try:
-                    self.client.start_new_kernel(cwd=str(self.work_dir))
+                    self.client.start_new_kernel(cwd=str(self.work_dir), env=kernel_env())
                     self.client.kc = km.client()
                     self.client.kc.start_channels()
                     _the_test_runs_own(self.client.kc.hb_channel)
