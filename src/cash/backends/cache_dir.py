@@ -46,6 +46,7 @@ __all__ = [
     "HEAVY_LOOPS_FILENAME",
     "KEYS_DIRNAME",
     "CHUNK_DIRNAME",
+    "SHADOW_DIRNAME",
     "CHUNK_SUFFIX",
     "CLAIM_SUFFIX",
     "PACK_SUFFIX",
@@ -206,6 +207,10 @@ CHUNK_DIRNAME = "chunks"
 #: The stored analysis (`cash.analysis.scan_store`): one folder per Python
 #: and cash, holding a JSON file per module scan, helper file or function.
 ANALYSIS_DIRNAME = "analysis"
+#: What each stored statement and cached call ran (`cash.notebook.shadow`):
+#: ``traces.jsonl``, and ``log.jsonl`` under ``CASH_SHADOW=1``.
+SHADOW_DIRNAME = "shadow"
+_SHADOW_FILE_NAMES = frozenset({"traces.jsonl", "log.jsonl"})
 CHUNK_SUFFIX = ".chunk"
 #: A file of several chunks, written by one entry (`cash.backends.chunk_store`).
 PACK_SUFFIX = ".pack"
@@ -323,7 +328,8 @@ def is_cash_file(relpath: str) -> bool:
 
     An entry, a chunk of the chunk store, the format stamp, the
     ``.gitignore``, a sidecar store, a stored-key record, a stored analysis
-    file (``analysis/<fingerprint>/<slot>.json``), an SQLite database
+    file (``analysis/<fingerprint>/<slot>.json``), a trace file
+    (``shadow/traces.jsonl``, ``shadow/log.jsonl``), an SQLite database
     with its companions, or the temp
     file of a write to one of these (``create_temp_file``'s ``.tmp-*.part``
     and ``.probe-*.tmp`` included). Anything else is the user's.
@@ -337,6 +343,8 @@ def is_cash_file(relpath: str) -> bool:
         return name.endswith((CHUNK_SUFFIX, PACK_SUFFIX, CLAIM_SUFFIX)) or (
             name.startswith(".tmp-") and name.endswith(".part")
         )
+    if len(parts) == 2 and parts[0] == SHADOW_DIRNAME:
+        return parts[1] in _SHADOW_FILE_NAMES
     if len(parts) == 3 and parts[0] == ANALYSIS_DIRNAME and _is_hex(parts[1]):
         name = parts[2]
         return (name.endswith(".json") and _is_hex(name[: -len(".json")])) or (
