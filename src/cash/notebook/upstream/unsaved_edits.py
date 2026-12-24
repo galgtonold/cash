@@ -215,7 +215,55 @@ class UnsavedEdits:
                 )
                 if not is_downstream:
                     directly_mismatched.add(vname)
+        if directly_mismatched:
+            directly_mismatched -= self._moved_on_from_below(
+                directly_mismatched, virtual_lineage, current_cell_idx, notebook_cells
+            )
         return directly_mismatched
+
+    def _moved_on_from_below(
+        self,
+        names: set[str],
+        virtual_lineage: dict[str, str],
+        current_cell_idx: int,
+        notebook_cells: list[str],
+    ) -> set[str]:
+        """The names among *names* that hold the lineage the cells above
+        give them, moved on since only by changes this cell or one below it
+        made through another name (`LineageStore.moved_through_since`).
+
+        Such a name was last written above, so its producing code is in the
+        trace, but what moved it is a change below, no edit above.
+        ``KEPT.append(l)`` in a function called above, then a loop below
+        changing ``l`` in place: the loop moved ``KEPT`` with ``l``, and a
+        re-run of the loop's cell took ``KEPT`` for an unsaved edit and
+        rebuilt everything that read it -- ``f = [keep(l), sum(l)]`` ran
+        again on a ``KEPT`` rebuilt without the call above it, and printed
+        ``[1, 1]`` where plain Python prints ``[2, 1]``.
+        """
+        store = self.tracking_state.lineage
+        user_ns = self.statements.shell.user_ns
+        codes = self.tracking_state.executed_cell_codes
+        below = range(current_cell_idx, len(notebook_cells))
+
+        def changed_below(pair: tuple[str, int]) -> bool:
+            name, ident = pair
+            code = codes.get(name)
+            return (
+                code is not None
+                and name in user_ns
+                and id(user_ns[name]) == ident
+                and any(cell_holds_statement(notebook_cells[i], strip_markers(code).strip()) for i in below)
+            )
+
+        found: set[str] = set()
+        for name in names:
+            if name not in virtual_lineage:
+                continue
+            through = store.moved_through_since(name, virtual_lineage[name])
+            if through and all(changed_below(pair) for pair in through):
+                found.add(name)
+        return found
 
     def is_valid_extension(
         self, code: str, actual_lineage: str, virtual_lineage: dict[str, str], required_dependency: str | None = None

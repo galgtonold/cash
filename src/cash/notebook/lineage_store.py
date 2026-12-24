@@ -351,6 +351,22 @@ class LineageStore(Mapping[str, str]):
             return False
         return all(step and step <= through for _lineage, step in moves[at + 1 :])
 
+    def moved_through_since(self, var: str, since: str) -> frozenset[tuple[str, int]] | None:
+        """The ``(name, id(object))`` pairs every move of *var* since it held
+        lineage *since* went through (`record_move`); None when it does not
+        hold *since* moved on only by such changes, or they are not all
+        known. :meth:`moved_only_through` asks the same of given pairs."""
+        moves = self._moves.get(var)
+        if not moves or moves[-1][0] != self._lineage.get(var):
+            return None
+        at = next((i for i in range(len(moves) - 1, -1, -1) if moves[i][0] == since), None)
+        if at is None or at == len(moves) - 1:
+            return None
+        steps = [step for _lineage, step in moves[at + 1 :]]
+        if not all(steps):
+            return None
+        return frozenset().union(*steps)
+
     def reset_to(self, var: str, hash_: str) -> None:
         """Resynchronise *var*'s lineage to *hash_* without touching the value.
 
