@@ -88,6 +88,7 @@ from ..lineage_formula import (
 )
 from ..loop_watch import branch_changes, loop_watch_hash, watch_candidates
 from ..pyplot_draws import pyplot_draw_names
+from ..recorded_reads import imported_data_component
 from ..restored_var import present_holders
 from ..run_memo import HeldPaths, file_component_this_run, file_state_this_run, stats_this_run
 from ..shared_objects import history_names
@@ -868,7 +869,10 @@ class StatementLineage:
             components = (
                 file_hash_component,
                 func_component,
-                module_source_component(function_tracker, value, out, stmt_code, tree),
+                module_source_component(function_tracker, value, out, stmt_code, tree)
+                + imported_data_component(
+                    self.tracking_state.reads, stmt_code, out, as_run=False, in_notebook=self.in_notebook
+                ),
                 changed_module_environment(out, value, stmt_code, environment, virtual_modules or ()),
                 no_cache_value_component(no_cache_values, out),
             )

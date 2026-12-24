@@ -22,6 +22,7 @@ it calls (``setmode("b")``, ``mylib.configure()``), a magic (``%env``,
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import types
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -36,7 +37,13 @@ from .._user_attrs import attribute_or
 from ..analysis.ast_util import parse_cached
 from ..effects import environment_digests, environment_entry_digest, environment_parts_component
 from ..sizing import estimate_object_size
-from .callee_reach import module_state_writes, names_read, notebook_module, reached_user_code
+from .callee_reach import (
+    local_module_data_imported,
+    module_state_writes,
+    names_read,
+    notebook_module,
+    reached_user_code,
+)
 from .lineage_formula import (
     UNHASHABLE,
     held_code_component,
@@ -51,6 +58,8 @@ __all__ = [
     "Write",
     "changed_since_read",
     "choose",
+    "imported_data_component",
+    "imported_data_moved",
     "note_writes",
     "REBOUND",
     "outside_changes",
@@ -151,6 +160,70 @@ def read_parts(code: str, user_ns: Mapping[str, Any] | None, held_code: bool = F
     env = tuple(environment_digests(statement_environment_reads(code, user_ns, reach)))
     mod = tuple((label, _data_digest(label, value)) for label, value in reach.data)
     return ReadParts(env, mod, held_code_component(reach) if held_code else "")
+
+
+def imported_data_component(
+    record: ReadRecord | None,
+    code: str,
+    name: str,
+    *,
+    as_run: bool,
+    in_notebook: Callable[[str], bool] | None = None,
+) -> str:
+    """The lineage component of *name* that ``from mylib import CONFIG``
+    (*code*) binds to a local module's data: what the module holds there,
+    ``:from_data:mylib.CONFIG=digest``; empty for any other name.
+
+    The import binds what the module holds when it runs, and a cell may
+    have changed that in place since the file was read (``CONFIG['k'] =
+    i`` below it): a second Run All imports the changed dict. On the
+    file's source alone, ``CONFIG`` came out of that import with the
+    lineage it had the first time, and what reads it was served the first
+    run's entries.
+
+    The runtime (*as_run*) reads the data as the import bound it and records
+    it, watched like any module data a statement read. The simulation,
+    keying the import again where cells below it may have changed the data
+    since, takes the recorded digest where a statement of the notebook left
+    the data as it is now (:func:`choose`), and the live one where it changed
+    outside the notebook's cells. Its name's own: the import's other names
+    (``from mylib import CONFIG, helper``) do not move with it.
+    """
+    for bound, label, value in local_module_data_imported(code):
+        if bound != name:
+            continue
+        live = ReadParts(mod=((label, _data_digest(label, value)),))
+        taken = live
+        if record is not None:
+            key = _imported_data_key(code, name)
+            if as_run:
+                record.seen[key] = live
+                watch(live, record)
+            else:
+                recorded = record.seen.get(key)
+                if recorded is not None:
+                    taken = choose(recorded, live, record.writes, in_notebook)
+        label, digest = taken.mod[0]
+        return f":from_data:{label}={digest}"
+    return ""
+
+
+def _imported_data_key(code: str, name: str) -> str:
+    """Where `imported_data_component` records what *name* bound."""
+    return hashlib.sha256(f"from_data:{name}:{code}".encode("utf-8")).hexdigest()
+
+
+def imported_data_moved(record: ReadRecord | None, code: str, name: str) -> bool:
+    """Whether what ``from mylib import CONFIG`` (*code*) would bind to
+    *name* now differs from what the runtime recorded it binding: the
+    lineage *name* carries then speaks for other data."""
+    recorded = record.seen.get(_imported_data_key(code, name)) if record is not None else None
+    if recorded is None:
+        return False
+    for bound, label, value in local_module_data_imported(code):
+        if bound == name:
+            return recorded.mod != ((label, _data_digest(label, value)),)
+    return True
 
 
 def watch(parts: ReadParts, record: ReadRecord) -> None:

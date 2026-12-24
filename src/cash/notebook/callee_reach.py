@@ -63,6 +63,7 @@ __all__ = [
     "module_state_names",
     "import_state_writes",
     "library_streams_read",
+    "local_module_data_imported",
     "module_state_writes",
     "one_walk",
     "process_state_writes",
@@ -891,6 +892,38 @@ def _module_dict_of(node: ast.expr) -> ast.expr | None:
 #: any more costs a key input, never a wrong result.
 _SET_ON_LIBRARIES: dict[str, set[str]] = {}
 _ANY_NAME = "*"
+
+
+def local_module_data_imported(code: str) -> list[tuple[str, str, Any]]:
+    """``(name, label, value)`` of each piece of a local module's data a
+    ``from mylib import CONFIG`` at the top of *code* binds: the name it
+    binds, the module's label for the data (``mylib.CONFIG``, as
+    :attr:`Reach.data` gives it) and what the module holds there now.
+
+    Not a function, a class or a module, which other channels key, and
+    only from a module already loaded: what an import of a module not
+    loaded yet binds is known once it ran.
+    """
+    if "import" not in code:
+        return []
+    tree = parse_cached(code)
+    if tree is None:
+        return []
+    found: list[tuple[str, str, Any]] = []
+    for node in tree.body:
+        if not (isinstance(node, ast.ImportFrom) and node.module and not node.level):
+            continue
+        module = sys.modules.get(node.module)
+        if not (instance_of(module, types.ModuleType) and _is_local(module)):
+            continue
+        names = vars(module)
+        for alias in node.names:
+            if alias.name == "*" or alias.name not in names:
+                continue
+            value = names[alias.name]
+            if _is_data(value):
+                found.append((alias.asname or alias.name, f"{module.__name__}.{alias.name}", value))
+    return found
 
 
 def _taken_from_libraries(code: str, namespace: Mapping[str, Any]) -> list[tuple[types.ModuleType, str]]:

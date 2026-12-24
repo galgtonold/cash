@@ -63,6 +63,7 @@ from ..lineage_formula import (
     value_digests_key,
     without_drawn,
 )
+from ..recorded_reads import imported_data_component
 from ..restored_var import hashed_by_lineage
 from .derivation_edges import (
     bump_derived_lineages,
@@ -416,7 +417,8 @@ class StatementLineageBuilder:
             components = (
                 file_hash_component,
                 func_component,
-                self._compute_module_lineage_component(tracking_state, value, var_name, code, tree),
+                self._compute_module_lineage_component(tracking_state, value, var_name, code, tree)
+                + imported_data_component(tracking_state.reads, code, var_name, as_run=True),
                 changed_module_environment(var_name, value, code, environment),
                 self._no_cache_value(value_digests, var_name, value)
                 if (no_cache or var_name in value_keyed) and not _a_namespace(value, user_ns)
@@ -803,7 +805,8 @@ class StatementLineageBuilder:
             input_lineage_hashes,
             "",
             callable_source_component(self.function_tracker, inputs, user_ns),
-            module_source_component(self.function_tracker, value, var_name, code),
+            module_source_component(self.function_tracker, value, var_name, code)
+            + imported_data_component(tracking_state.reads, code, var_name, as_run=True),
             statement_environment_component(code, user_ns),
         )
 
