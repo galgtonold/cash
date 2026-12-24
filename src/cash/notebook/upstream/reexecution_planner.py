@@ -20,8 +20,9 @@ from ...analysis.mutations import consumed_input_names
 from .._trace import trace_event
 from ..cache_key import statement_source_hash
 from ..call_key import TooMuchToLookThrough, holds_a_closure_with_state
-from ..consumables import is_consumable_unrestorable, is_write_stream
+from ..consumables import is_consumable_unrestorable, is_stream, is_write_stream
 from ..held_functions import defined_again_held
+from ..helper_memos import holds_memo
 from ..recorded_reads import changed_since_read, read_parts
 from ..stateful_carriers import carrier_kind_from_producer, stateful_carrier_kind
 from ..statement.derivation_edges import shared_object_partners, text_bound_names
@@ -958,8 +959,9 @@ class ReexecutionPlanner:
         *draws_if_stream* None only those are taken. One that is not (after a
         restart) cannot be told until the plan makes it, so its draws go
         into *draws_if_stream*: run only when the value the plan made moves
-        as it is read. That call comes after every other pass, so none of
-        them plans for a draw that may not run (``table.to_csv(OUT / ...)``
+        as it is read (`_moved_by_reading`: a memo a call fills counts too,
+        and a ``def`` under ``functools.lru_cache`` is known for one before
+        it runs). That call comes after every other pass, so none of them plans for a draw that may not run (``table.to_csv(OUT / ...)``
         taken for a draw from a re-made ``OUT`` brought the backtest that
         makes ``table`` in), nor finds one planned that it needs to run. A draw that also changes, on top of what it
         finds, a name no statement above makes afresh (``lines.append(
@@ -978,6 +980,7 @@ class ReexecutionPlanner:
         user_ns = self._user_ns()
         required = set(check.required_inputs or ())
         scheduled = set(stmts_to_run_indices)
+        sure_pass = draws_if_stream is None
         for made_at in sorted(stmts_to_run_indices):
             entry = simulation_trace[made_at]
             if import_only(entry.stmt_code):
@@ -985,7 +988,10 @@ class ReexecutionPlanner:
                 continue
             for name in sorted(set(entry.outputs or ()) - set(entry.inputs or ())):
                 live = name in user_ns
-                if live != (draws_if_stream is None) or (live and not _drawn_in_place(user_ns[name])):
+                # Known to move now: a live stream or memo, or a memo the
+                # ``def`` makes (`_defines_a_memo`); the rest only once made.
+                sure = _moved_by_reading(user_ns[name]) if live else _defines_a_memo(entry.stmt_code, name)
+                if sure != sure_pass or (live and not sure_pass):
                     continue
                 end = next(
                     (
@@ -1012,7 +1018,7 @@ class ReexecutionPlanner:
                     continue
                 for j in drawers:
                     rebuilds = _rebuilds_of_what_it_changes(simulation_trace, j, {name})
-                    if rebuilds is None and live:
+                    if rebuilds is None and sure_pass:
                         raise _redraw_gap(simulation_trace[j].stmt_code, name)
                     new = ({j} | (rebuilds or set())) - scheduled
                     if draws_if_stream is not None:
@@ -1025,7 +1031,7 @@ class ReexecutionPlanner:
                             "[UPSTREAM] [%s] makes %r again%s: re-running %s, which draw from it",
                             made_at,
                             name,
-                            "" if live else " (run if it is a stream)",
+                            "" if sure_pass else " (run if it is a stream)",
                             sorted(new),
                         )
                     trace_event("redraw_remade_stream", name=name, added=sorted(new), live=live)
@@ -1946,7 +1952,7 @@ def redraw_check(
         if found is None:
             return True
         names, refused = found
-        streams = sorted(name for name in names if _drawn_in_place(user_ns.get(name)))
+        streams = sorted(name for name in names if _moved_by_reading(user_ns.get(name)))
         if streams and refused:
             raise _redraw_gap(stmt_code, streams[0])
         return bool(streams)
@@ -2045,6 +2051,49 @@ def _drawn_in_place(value: Any) -> bool:
         return is_consumable_unrestorable(value) and not is_write_stream(value)
     except Exception:  # noqa: BLE001 - a user object's lookups may raise
         return False
+
+
+def _moved_by_reading(value: Any) -> bool:
+    """Whether a statement reading *value* leaves it changed for the next
+    one, so a plan making *value* afresh runs the reads between it and the
+    reader as a run from the top does: any iterator or stream (one the
+    cache could copy too, ``iter(range(5, 40))``: ``a = next(stream)`` left
+    out handed ``b = next(stream)`` the 5 a run gives ``a``), or one of the
+    user's ``functools`` memos (``a = memo(2)`` left out, ``b = memo(2)``
+    computed under the ``BASE`` set between them instead of getting the
+    answer ``a``'s call kept). A stream open for writing is left alone."""
+    if value is None:
+        return False
+    try:
+        return (is_stream(value) and not is_write_stream(value)) or holds_memo(value)
+    except Exception:  # noqa: BLE001 - a user object's lookups may raise
+        return False
+
+
+#: The decorators of ``functools`` that make a function a memo, as a
+#: ``def`` spells them: ``@functools.lru_cache``, ``@lru_cache(maxsize=3)``.
+#: A bare ``@cache`` may be anyone's (``cash.cache`` too) and is told only
+#: once it runs (`holds_memo`).
+_MEMO_DECORATORS = frozenset({"functools.lru_cache", "functools.cache", "lru_cache"})
+
+
+def _defines_a_memo(stmt_code: str, name: str) -> bool:
+    """Whether *stmt_code* is the ``def`` of *name* under one of
+    `_MEMO_DECORATORS`: its calls fill a memo a later call answers from,
+    which the plan knows before the ``def`` runs again."""
+    if not stmt_code.lstrip().startswith("@"):
+        return False
+    tree = parse_cached(stmt_code)
+    if tree is None or len(tree.body) != 1:
+        return False
+    node = tree.body[0]
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != name:
+        return False
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if ast.unparse(target) in _MEMO_DECORATORS:
+            return True
+    return False
 
 
 def _holds_it(names: Iterable[str], user_ns: Mapping[str, Any], fn: Any) -> bool:

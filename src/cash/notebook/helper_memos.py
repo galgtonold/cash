@@ -74,6 +74,7 @@ __all__ = [
     "hidden_counters",
     "hidden_moved",
     "hidden_scan",
+    "holds_memo",
     "unfilled",
     "used",
     "watched",
@@ -158,6 +159,13 @@ def _memos_in(value: Any, path: list[str], seen: set[int]) -> Iterator[tuple[lis
         seen.add(id(value))
         for steps, memo in _class_memos(value, seen):
             yield [*path, *steps], memo
+
+
+def holds_memo(value: Any) -> bool:
+    """Whether *value* is one of the user's memos, wraps one under other
+    decorators or is a class holding one (`_memos_in`): a call of it can
+    fill the memo, and a later call of it is then answered from there."""
+    return next(_memos_in(value, [], set()), None) is not None
 
 
 _CLASS_DICT = type.__dict__["__dict__"].__get__
