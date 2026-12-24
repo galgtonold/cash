@@ -43,6 +43,10 @@ def outcome_key(code: str, occurrence_index: int = 0) -> str:
     return digest if not occurrence_index else f"{digest}:{occurrence_index}"
 
 
+#: Most records ``TrackingState.control_outcomes_at`` holds.
+CONTROL_OUTCOMES_AT_MAX = 4096
+
+
 @dataclass
 class TrackingState:
     """Shared mutable state for variable lineage and dependency tracking.
@@ -538,6 +542,17 @@ class TrackingState:
     # A record of four items holds no entry lineages.
     # W: ControlStructureProcessor. R: VirtualLineage.
     control_outcomes: dict[str, tuple] = field(default_factory=dict)
+    # (``outcome_key``, the lineages it read when it ran) -> that run's
+    # outcome, in the shape of ``control_outcomes``. Two cells holding a loop
+    # of one text file it under one key, and the record by text is the later
+    # run's: the simulation of the earlier copy found it read other inputs
+    # and fell back on its formula, which no runtime lineage matches, and
+    # the check of a cell below took the list both loops fill for a stale one
+    # and re-ran what it was built from. Read where the inputs match
+    # (`control_outcome`), as ``share_edge_records_at`` is. At most
+    # ``CONTROL_OUTCOMES_AT_MAX``, the oldest dropped first.
+    # W: ControlStructureProcessor. R: ControlSimulation, LoopRules.
+    control_outcomes_at: dict[tuple[str, tuple], tuple] = field(default_factory=dict)
 
     # Module name -> variables whose stored input lineages need refreshing once
     # that module's import statement re-executes.
@@ -681,6 +696,27 @@ class TrackingState:
         with *source_hash* (``share_edge_changes``)."""
         self.share_edge_last_change[source_hash] = len(self.share_edge_changes)
         self.share_edge_changes.append(source_hash)
+
+    def note_control_outcome(self, key: str, outcome: tuple) -> None:
+        """Record *outcome* of the structure filed under *key*
+        (``outcome_key``): as its latest (``control_outcomes``) and under the
+        lineages it read (``control_outcomes_at``)."""
+        self.control_outcomes[key] = outcome
+        at = self.control_outcomes_at
+        where = (key, tuple(sorted(outcome[0].items())))
+        at.pop(where, None)
+        if len(at) >= CONTROL_OUTCOMES_AT_MAX:
+            del at[next(iter(at))]
+        at[where] = outcome
+
+    def control_outcome(self, key: str, entry: Mapping[str, str] | None = None) -> tuple | None:
+        """The outcome recorded for the structure filed under *key*: the run
+        that read *entry*, when one did, else the latest run's."""
+        if entry is not None:
+            found = self.control_outcomes_at.get((key, tuple(sorted(entry.items()))))
+            if found is not None:
+                return found
+        return self.control_outcomes.get(key)
 
     def note_share_record_miss(self, key: tuple[str, tuple]) -> None:
         """Record that a simulation found no record under *key*

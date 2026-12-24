@@ -306,7 +306,7 @@ class ControlStructureProcessor:
                 file_component_this_run(files),
                 stored_lineages(code, result.metrics, left),
             )
-            state.control_outcomes[outcome_key(code, occurrence_index)] = outcome
+            state.note_control_outcome(outcome_key(code, occurrence_index), outcome)
             # When it read them, for a write of the notebook's after it
             # (`rewritten_by_the_notebook_since`).
             state.file_event_seq += 1

@@ -125,14 +125,14 @@ class LoopRules:
 
         So compare each data input of a loop producing an accumulator, as the
         simulation has it at that point, with the lineage it had when the
-        loop last ran (``TrackingState.control_outcomes``, recorded on entry).
+        loop last ran on them, else when it last ran
+        (``TrackingState.control_outcome``, recorded on entry).
         Inputs that are themselves loop-built or loop targets are skipped:
         their lineages disagree by construction.
         """
         changed: set[str] = set()
         if not vars_mutated_by_loops:
             return changed  # no statement has an accumulator to compare
-        outcomes = self.tracking_state.control_outcomes
         # Loop-built as the trace reaches each entry. What counts is how an
         # input was built BEFORE the loop reads it: a loop also lists among
         # its outputs a name it only may change (handed to a library call),
@@ -152,7 +152,7 @@ class LoopRules:
             accs = outputs & vars_mutated_by_loops
             if not accs or not stmt_code.lstrip().startswith(self._CTRL_PREFIXES):
                 continue
-            recorded = outcomes.get(exact_source_digest(stmt_code))
+            recorded = self.tracking_state.control_outcome(exact_source_digest(stmt_code), input_hashes)
             if recorded is None:
                 continue
             for inp in inputs:
