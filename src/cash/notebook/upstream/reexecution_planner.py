@@ -1340,6 +1340,12 @@ class ReexecutionPlanner:
         as inputs too (``absent_callee_globals``), and for a statement that
         looks names up by a string (``reads_names_unseen``), every variable
         bound above it.
+
+        A name the statement changes without its text binding it (a callee
+        writing a global, ``f(5).append(4)`` taken as changing every
+        variable) is an input as well: re-running the statement changes the
+        object it finds there, so that object must be the one a run from the
+        top hands it, never one a later statement made.
         """
         user_ns = self.shell.user_ns
         live_lineage = self.tracking_state.variable_lineage
@@ -1348,6 +1354,9 @@ class ReexecutionPlanner:
         while pending:
             i = pending.pop(0)
             inputs = set(simulation_trace[i].inputs or ())
+            bound = text_bound_names(simulation_trace[i].stmt_code)
+            if bound is not None:
+                inputs |= set(simulation_trace[i].outputs or ()) - bound
             if virtual_lineage is not None:
                 inputs |= self.callables.absent_callee_globals(inputs, virtual_lineage, virtual_modules or set())
                 if self.callables.reads_names_unseen(simulation_trace[i].stmt_code, inputs, virtual_lineage):
@@ -1357,7 +1366,11 @@ class ReexecutionPlanner:
             for v in sorted(inputs):
                 if v not in user_ns and has_attribute(builtins, v):
                     continue
-                if v in user_ns and not self._live_is_behind_producer(simulation_trace, v, i, live_lineage):
+                if (
+                    v in user_ns
+                    and not self._live_is_behind_producer(simulation_trace, v, i, live_lineage)
+                    and not _live_is_ahead_of_reader(simulation_trace, v, i, live_lineage, scheduled)
+                ):
                     continue
                 # The LATEST producer before the statement must run, not just
                 # any earlier one: a scheduled `sales['timestamp'] = ...` does
@@ -1834,6 +1847,34 @@ class ReexecutionPlanner:
                 additional_indices.append(i)
 
         return stmts_to_run_indices + additional_indices
+
+
+def _live_is_ahead_of_reader(
+    simulation_trace: list, var: str, reader: int, live_lineage: Mapping[str, str], scheduled: set[int]
+) -> bool:
+    """Is live *var* what a scheduled statement at or after *reader* made
+    from *var* itself, and not what the statements before *reader* leave?
+
+    That statement reads the name it binds, and the plan runs it again, so
+    the kernel holds its own result, a later version than *reader* reads.
+    ``l = f(sum(l))`` re-run after ``f(5).append(4)``, which changes ``l``
+    in place and so does not bind it, computed ``l`` from its own result
+    and printed ``[7, 12]`` where a run from the top prints ``[1, 6]``.
+    Ahead only on evidence: the live lineage is what such a statement made.
+    """
+    live = live_lineage.get(var)
+    if live is None:
+        return False
+    p = latest_producer(simulation_trace, var, before=reader)
+    if p is None or (simulation_trace[p].produced_lineages or {}).get(var) == live:
+        return False
+    return any(
+        (simulation_trace[q].produced_lineages or {}).get(var) == live
+        and var in (simulation_trace[q].inputs or ())
+        and var in (text_bound_names(simulation_trace[q].stmt_code) or ())
+        for q in scheduled
+        if q >= reader
+    )
 
 
 def _rebuilds_of_what_it_changes(simulation_trace: list, index: int, consumables: set[str]) -> set[int] | None:
