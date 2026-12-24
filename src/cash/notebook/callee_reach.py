@@ -1672,7 +1672,19 @@ def module_state_names(code: str, namespace: Mapping[str, Any] | None, *, struct
 def _may_lead_to_module_state(value: Any, namespace: Mapping[str, Any]) -> bool:
     if instance_of(value, (types.ModuleType, types.FunctionType, types.MethodType, type)):
         return True
-    return _state_home(value, namespace) is not None or _of_a_local_class(value)
+    return (
+        _state_home(value, namespace) is not None or _of_a_local_class(value) or _of_a_notebook_class(value, namespace)
+    )
+
+
+def _of_a_notebook_class(value: Any, namespace: Mapping[str, Any]) -> bool:
+    """An instance of a class the notebook defines: its methods may call
+    into a module (``n.add(8)``, ``add`` calling ``lib.note``)."""
+    cls = type(value)
+    if value is None or issubclass(cls, type):
+        return False
+    home = attribute_or(cls, "__module__", None)
+    return isinstance(home, str) and home == namespace.get("__name__", "__main__")
 
 
 def state_holders(modules: Iterable[str], code: str, namespace: Mapping[str, Any]) -> frozenset[str]:

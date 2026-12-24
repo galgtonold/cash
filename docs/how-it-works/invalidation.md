@@ -303,7 +303,7 @@ lineages and miss, however many cells separate them.
 
 ### Upstream simulation
 
-<!-- claim: cash/notebook/upstream/checker.py:UpstreamChecker.check_and_reexecute @d785b999, cash/notebook/upstream/simulator.py:NotebookSimulator.simulate_upstream @3c17a94b -->
+<!-- claim: cash/notebook/upstream/checker.py:UpstreamChecker.check_and_reexecute @d785b999, cash/notebook/upstream/simulator.py:NotebookSimulator.simulate_upstream @c003b00e -->
 You edit cell 1, then run cell 3 directly. Before cell 3 runs, cash reads the
 notebook's current cells and *simulates* the cells above: it computes, from
 their code alone and without running them, the lineage each statement would

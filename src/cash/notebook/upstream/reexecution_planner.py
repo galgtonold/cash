@@ -20,7 +20,7 @@ from ...analysis.mutations import consumed_input_names
 from .._trace import trace_event
 from ..cache_key import statement_source_hash
 from ..call_key import TooMuchToLookThrough, holds_a_closure_with_state
-from ..callee_reach import module_state_names
+from ..callee_reach import module_state_names, names_read
 from ..consumables import is_consumable_unrestorable, is_stream, is_write_stream
 from ..held_functions import defined_again_held
 from ..helper_memos import holds_memo
@@ -120,6 +120,11 @@ class ReexecutionPlanner:
         #: name, made again by the plan, moves as it is read
         #: (`_redraw_remade_streams`); with True, refused then instead.
         self.draws_if_stream: dict[str, tuple[frozenset[str], bool]] = {}
+        #: The statements of the last plan that make what one of those draws
+        #: reads (``k = 2`` above ``a = [next(stream) for _ in range(k)]``),
+        #: by code, with the draws they are made for: run when one of them
+        #: may (`_plan_inputs_of_conditional_draws`).
+        self.inputs_of_draws: dict[str, frozenset[str]] = {}
         #: The file-writer pass, with the memos it keeps.
         self.file_writers = FileWriterScheduler(shell, tracking_state, probe)
         #: Refuses figure saves whose figure would be written blank.
@@ -154,6 +159,7 @@ class ReexecutionPlanner:
         simulation_trace = sim.trace
         broken_vars = result.broken_vars
         self.draws_if_stream = {}
+        self.inputs_of_draws = {}
         #: Trace index -> (names it draws, refused when one is a stream):
         #: what `_redraw_remade_streams` added on a name it could not see.
         draws_if_stream: dict[int, tuple[frozenset[str], bool]] = {}
@@ -332,6 +338,7 @@ class ReexecutionPlanner:
         # Last, once no other pass can take them for statements that run
         # (and plan what they read): the draws from a name the kernel does
         # not hold yet, run only if it turns out a stream.
+        sure_indices = list(stmts_to_run_indices)
         stmts_to_run_indices = self._redraw_remade_streams(
             stmts_to_run_indices,
             simulation_trace,
@@ -339,13 +346,24 @@ class ReexecutionPlanner:
             draws_if_stream,
             restored_codes={info.get("code") for info in restored_statements_info},
         )
+        stmts_to_run_indices, inputs_of_draws = self._plan_inputs_of_conditional_draws(
+            sure_indices, stmts_to_run_indices, simulation_trace, draws_if_stream, virtual_lineage, virtual_modules
+        )
         statements_to_reexecute: list[str] = []
-        sure = {simulation_trace[idx].stmt_code for idx in stmts_to_run_indices if idx not in draws_if_stream}
+        sure = {
+            simulation_trace[idx].stmt_code
+            for idx in stmts_to_run_indices
+            if idx not in draws_if_stream and idx not in inputs_of_draws
+        }
         for idx in stmts_to_run_indices:
             stmt_code = simulation_trace[idx].stmt_code
             statements_to_reexecute.append(stmt_code)
             if idx in draws_if_stream and stmt_code not in sure:
                 self.draws_if_stream[stmt_code] = draws_if_stream[idx]
+            if idx in inputs_of_draws and stmt_code not in sure:
+                self.inputs_of_draws[stmt_code] = frozenset(
+                    simulation_trace[d].stmt_code for d in inputs_of_draws[idx]
+                ) | self.inputs_of_draws.get(stmt_code, frozenset())
             trace_event("schedule_reexec", stmt=stmt_code[:80])
             logger.debug("[UPSTREAM] Scheduled for execution: %s", stmt_code[:40])
 
@@ -954,7 +972,9 @@ class ReexecutionPlanner:
         ``header = f.readline()`` below it, and ``rows = f.readlines()`` in
         the cell read the header as a row. The draws are scheduled only when
         something reads the name after them: the cell, or a statement of the
-        plan.
+        plan. A statement draws from it, and reads it, through a function,
+        method or lambda of the notebook's it calls as well (`_calls_into`:
+        ``a = take()`` below ``def take(): return next(stream)``).
 
         A name live in the kernel is seen for what it is; with
         *draws_if_stream* None only those are taken. One that is not (after a
@@ -976,7 +996,9 @@ class ReexecutionPlanner:
         it is: a draw from a stream is never stored, so one restored drew
         from no stream, and taking it into the plan would drop its restore
         for a re-run the replay then leaves out (``big = (sleep(.4), k *
-        1000)[1]`` restored below a re-run ``k = 5``).
+        1000)[1]`` restored below a re-run ``k = 5``). One that makes a
+        stream counts as making it afresh, as one the plan runs does: the
+        value it restores stands where it was made.
         """
         if not stmts_to_run_indices:
             return stmts_to_run_indices
@@ -984,7 +1006,12 @@ class ReexecutionPlanner:
         required = set(check.required_inputs or ())
         scheduled = set(stmts_to_run_indices)
         sure_pass = draws_if_stream is None
-        for made_at in sorted(stmts_to_run_indices):
+        # A statement the backward scan restored made its value afresh as
+        # well: ``stream = iter(range(5, 40))`` stored when it ran, under
+        # load, came back where it was made, and ``b = next(stream)`` ran
+        # on it without the ``a = next(stream)`` above.
+        remade = [i for i, e in enumerate(simulation_trace) if i not in scheduled and e.stmt_code in restored_codes]
+        for made_at in sorted(set(stmts_to_run_indices) | set(remade)):
             entry = simulation_trace[made_at]
             if import_only(entry.stmt_code):
                 # A module, or a name taken from one: not made afresh here,
@@ -1008,17 +1035,24 @@ class ReexecutionPlanner:
                     ),
                     len(simulation_trace),
                 )
+                # Drawn from, or changed, through a function, method or
+                # lambda of the notebook's too (``a = f(8)`` with ``f``
+                # calling ``lib.note``, ``a = outer(2)`` calling a memo,
+                # ``a = take()`` calling ``next(stream)``): its text does
+                # not name it, the callable's does.
                 drawers = [
                     j
                     for j in range(made_at + 1, end)
                     if j not in scheduled
                     and simulation_trace[j].stmt_code not in restored_codes
-                    and _draws(simulation_trace[j], name)
+                    and (_draws(simulation_trace[j], name) or _calls_into(simulation_trace, j, name))
                 ]
                 if not drawers:
                     continue
                 read_after = (end == len(simulation_trace) and name in required) or any(
-                    k in scheduled and name in (simulation_trace[k].inputs or ()) for k in range(drawers[0] + 1, end)
+                    k in scheduled
+                    and (name in (simulation_trace[k].inputs or ()) or _calls_into(simulation_trace, k, name))
+                    for k in range(drawers[0] + 1, end)
                 )
                 if not read_after:
                     continue
@@ -1044,6 +1078,43 @@ class ReexecutionPlanner:
         if len(scheduled) == len(stmts_to_run_indices):
             return stmts_to_run_indices
         return sorted(scheduled)
+
+    def _plan_inputs_of_conditional_draws(
+        self,
+        sure_indices: list[int],
+        stmts_to_run_indices: list[int],
+        simulation_trace: list,
+        draws_if_stream: Mapping[int, object],
+        virtual_lineage: dict[str, str],
+        virtual_modules: set[str] | None,
+    ) -> tuple[list[int], dict[int, set[int]]]:
+        """Plan, for each draw `_redraw_remade_streams` left to run only if
+        what it draws from turns out a stream (*draws_if_stream*), the
+        producers of what else it reads that the plan does not run yet
+        (`_complete_inputs_produced_before`), and return them, by trace
+        index, with the draws each is made for.
+
+        Planned last, the draw had nothing else plan its inputs: ``a =
+        [next(stream) for _ in range(k)]`` ran without ``k = 2`` and raised
+        a NameError, and ``a = g(8)``, ``g`` a lambda changing a module the
+        plan imports again, was left out with no ``g`` to tell. They run
+        only when a draw they are made for may run (`redraw_check`), as the
+        draw does, so a draw that turns out none brings nothing in."""
+        new_draws = sorted(set(stmts_to_run_indices) - set(sure_indices))
+        if not new_draws:
+            return stmts_to_run_indices, {}
+        base = set(sure_indices)
+        made_for: dict[int, set[int]] = {}
+        for draw in new_draws:
+            with_inputs = self._complete_inputs_produced_before(
+                sorted(base | {draw}), simulation_trace, virtual_lineage, virtual_modules, start=[draw]
+            )
+            for idx in set(with_inputs) - base - {draw}:
+                made_for.setdefault(idx, set()).add(draw)
+        if not made_for:
+            return stmts_to_run_indices, {}
+        trace_event("conditional_draw_inputs", added=sorted(made_for))
+        return sorted(set(stmts_to_run_indices) | set(made_for)), made_for
 
     def _complete_shadowed_var_producers(
         self,
@@ -1342,9 +1413,11 @@ class ReexecutionPlanner:
         simulation_trace: list,
         virtual_lineage: dict[str, str] | None = None,
         virtual_modules: set[str] | None = None,
+        start: Iterable[int] | None = None,
     ) -> list[int]:
         """Give every scheduled statement a producer, before it, of each input
-        that is not live.
+        that is not live; with *start*, only those statements, and the
+        producers they bring in.
 
         The backward scan resolves an input by NAME, so a name bound twice
         resolves to its last producer. That is right while the name is live or
@@ -1369,7 +1442,7 @@ class ReexecutionPlanner:
         user_ns = self.shell.user_ns
         live_lineage = self.tracking_state.variable_lineage
         scheduled = set(stmts_to_run_indices)
-        pending = sorted(scheduled)
+        pending = sorted(scheduled if start is None else start)
         while pending:
             i = pending.pop(0)
             inputs = set(simulation_trace[i].inputs or ())
@@ -1931,6 +2004,71 @@ def _draws(entry: Any, name: str) -> bool:
         return True
 
 
+#: How many callables `_calls_into` follows from one statement.
+_CALLABLES_FOLLOWED = 64
+
+
+def _calls_into(simulation_trace: list, index: int, name: str) -> bool:
+    """Whether trace entry *index* calls, through a function, a lambda or a
+    class the notebook defines above it, or an instance of such a class,
+    code that draws from *name* (`_draws`): ``a = f(8)`` below ``def f(x):
+    return lib.note(x)``, ``a = n.add(8)`` below ``n = Noter()``, ``a =
+    take()`` below ``def take(): return next(stream)``. Read from the text
+    of the statements that bind those names, as the kernel may hold none
+    of them yet; whether the call changes a module is asked once the plan
+    has made them (`redraw_check`)."""
+    todo = [(read, index) for read in sorted(simulation_trace[index].inputs or ()) if read != name]
+    seen: set[tuple[str, int]] = set()
+    while todo:
+        read, before = todo.pop()
+        if (read, before) in seen:
+            continue
+        if len(seen) >= _CALLABLES_FOLLOWED:
+            return True
+        seen.add((read, before))
+        p = before
+        while True:
+            p = latest_producer(simulation_trace, read, before=p)
+            if p is None or read not in (simulation_trace[p].inputs or ()):
+                break
+        if p is None:
+            continue
+        producer = simulation_trace[p]
+        followed = _callable_bound(producer.stmt_code, read)
+        if followed is None:
+            continue
+        if not followed and _draws(producer, name):
+            return True
+        inputs = set(producer.inputs or ())
+        if followed:
+            inputs &= followed
+        todo.extend((found, p) for found in sorted(inputs) if found != name)
+    return False
+
+
+def _callable_bound(stmt_code: str, name: str) -> set[str] | None:
+    """How *stmt_code* binds *name* to code that may run when it is called:
+    an empty set for a ``def``, a ``class`` or a lambda (all it reads is
+    followed), the callee's name for ``name = Noter()`` (an instance runs
+    its class's methods), None for anything else."""
+    tree = parse_cached(textwrap.dedent(stmt_code))
+    if tree is None or len(tree.body) != 1:
+        return None
+    node = tree.body[0]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return set() if node.name == name else None
+    if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+        return None
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    if not any(isinstance(target, ast.Name) and target.id == name for target in targets):
+        return None
+    if isinstance(node.value, ast.Lambda):
+        return set()
+    if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+        return {node.value.func.id}
+    return None
+
+
 def _redraw_gap(stmt_code: str, name: str) -> UpstreamRepairGap:
     """The gap for a draw from *name* the plan cannot run again (`_redraw_remade_streams`)."""
     return UpstreamRepairGap(
@@ -1946,25 +2084,59 @@ def _redraw_gap(stmt_code: str, name: str) -> UpstreamRepairGap:
 
 
 def redraw_check(
-    draws_if_stream: Mapping[str, tuple[frozenset[str], bool]], user_ns: Mapping[str, Any]
+    draws_if_stream: Mapping[str, tuple[frozenset[str], bool]],
+    user_ns: Mapping[str, Any],
+    inputs_of_draws: Mapping[str, frozenset[str]] | None = None,
 ) -> Callable[[str], bool]:
     """For the replay: whether a statement of the plan runs. One the plan
     added only for a name it could not see (`_redraw_remade_streams`) runs
     when that name, made again by now, moves as it is read, and is refused
-    then (:class:`UpstreamRepairGap`) when it cannot be run again."""
+    then (:class:`UpstreamRepairGap`) when it cannot be run again. One that
+    makes what such a draw reads (*inputs_of_draws*) runs when one of its
+    draws may: that draw's answer once what it asks about is made, and yes
+    before (``k = 2`` above ``stream = iter(...)``)."""
 
     def should_run(stmt_code: str) -> bool:
         found = draws_if_stream.get(stmt_code)
-        if found is None:
+        made_for = (inputs_of_draws or {}).get(stmt_code)
+        if found is None and made_for is None:
             return True
-        names, refused = found
-        changed = _module_state_seen(stmt_code, names, user_ns)
-        streams = sorted(name for name in names if name in changed or _moved_by_reading(user_ns.get(name)))
-        if streams and refused:
-            raise _redraw_gap(stmt_code, streams[0])
-        return bool(streams)
+        if found is not None and _draw_runs(stmt_code, found, user_ns, refuse=True):
+            return True
+        return any(_draw_may_run(draw, draws_if_stream.get(draw), user_ns) for draw in sorted(made_for or ()))
 
     return should_run
+
+
+def _draw_runs(stmt_code: str, found: tuple[frozenset[str], bool], user_ns: Mapping[str, Any], *, refuse: bool) -> bool:
+    """Whether the draw *stmt_code* runs now (`redraw_check`); with *refuse*,
+    the gap is raised for one that would and cannot be run again."""
+    names, refused = found
+    changed = _module_state_seen(stmt_code, names, user_ns)
+    streams = sorted(name for name in names if name in changed or _moved_by_reading(user_ns.get(name)))
+    if streams and refused and refuse:
+        raise _redraw_gap(stmt_code, streams[0])
+    return bool(streams)
+
+
+def _draw_may_run(stmt_code: str, found: tuple[frozenset[str], bool] | None, user_ns: Mapping[str, Any]) -> bool:
+    """Whether the draw *stmt_code* may run, asked before it comes: not when
+    what it draws from is made by now and moves not as it is read, and, for
+    a module, every name it reads is made (``f`` of ``a = f(8)``) and its
+    call sets no state on it. Yes when it cannot be told yet."""
+    if found is None:
+        return True
+    names, _ = found
+    if any(name not in user_ns for name in names):
+        return True
+    if any(isinstance(user_ns[name], types.ModuleType) for name in names):
+        try:
+            roots = {root for root, _ in names_read(stmt_code)}
+        except Exception:  # noqa: BLE001 - a statement that cannot be read is taken to run, as Run All runs it
+            return True
+        if any(root not in user_ns and not has_attribute(builtins, root) for root in roots):
+            return True
+    return _draw_runs(stmt_code, found, user_ns, refuse=False)
 
 
 def with_conditional_draws(

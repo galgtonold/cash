@@ -316,6 +316,7 @@ class NotebookSimulator:
         cell.
         """
         self.planner.draws_if_stream = {}
+        self.planner.inputs_of_draws = {}
         check = CellCheck(
             current_cell_idx,
             notebook_cells,

@@ -1161,19 +1161,25 @@ class UpstreamChecker:
             )
             # The draws run only if what they draw from turns out a stream
             # stay out of the random-stream plan, which takes every statement
-            # it is handed for one that runs, and go back in at their places.
+            # it is handed for one that runs, and go back in at their places;
+            # so do the statements that make what only they read.
             planned = statements_to_reexecute
             draws_if_stream = self.simulator.planner.draws_if_stream
+            inputs_of_draws = self.simulator.planner.inputs_of_draws
             chained, rng_rerun = self.rng.with_rng_chain(
                 cell_code,
                 notebook_cells,
                 current_cell_idx,
-                [code for code in planned if code not in draws_if_stream],
+                [code for code in planned if code not in draws_if_stream and code not in inputs_of_draws],
                 trace=self.simulator.last_trace,
                 restored_states=self.simulator.restorer.restored_rng_states,
             )
-            draws_if_stream = {code: v for code, v in draws_if_stream.items() if code not in set(chained)}
-            statements_to_reexecute, rng_positions = with_conditional_draws(planned, chained, draws_if_stream)
+            in_chain = set(chained)
+            draws_if_stream = {code: v for code, v in draws_if_stream.items() if code not in in_chain}
+            inputs_of_draws = {code: v for code, v in inputs_of_draws.items() if code not in in_chain}
+            statements_to_reexecute, rng_positions = with_conditional_draws(
+                planned, chained, {**inputs_of_draws, **draws_if_stream}
+            )
             rebuilt = self._rebuilt_names(statements_to_reexecute, restored_info)
             self._refuse_to_undo(unsaved, rebuilt)
 
@@ -1201,7 +1207,11 @@ class UpstreamChecker:
                         exec_sources=self.replay.statement_exec_sources(notebook_cells),
                         notebook_cells=notebook_cells,
                         before_statement=before_statement,
-                        should_run=redraw_check(draws_if_stream, self.shell.user_ns) if draws_if_stream else None,
+                        should_run=(
+                            redraw_check(draws_if_stream, self.shell.user_ns, inputs_of_draws)
+                            if draws_if_stream or inputs_of_draws
+                            else None
+                        ),
                         skipped=skipped,
                     )
                 except UpstreamRepairGap:
