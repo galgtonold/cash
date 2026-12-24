@@ -20,12 +20,15 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from cash._user_attrs import attribute_or, instance_of
 
 from ..._clock import perf_counter as _perf_counter
-from ...analysis.ast_util import parse_cached
+from ...analysis.ast_util import parse_cached, walk_tree
 from ...analysis.code_analyzer import CodeAnalyzer, clean_cell_source, parse_cell_source
 from ...analysis.mutation_effects import (
     WATCHED_STRUCTURES,
     StatementEffects,
+    attribute_root,
+    calls_through_bound_methods,
     captured_call_receiver_names,
+    cell_bound_methods,
     cell_definitions,
     classify_receivers,
     comprehension_watch_candidates,
@@ -271,6 +274,10 @@ class StatementLineage:
         #: ``{name: source}`` of every top-level def in the notebook's cells
         #: (see ``set_notebook_functions``).
         self._notebook_functions: dict[str, str] = {}
+        #: ``{name: [attribute, ...]}`` of each top-level ``name =
+        #: receiver.method`` across the notebook's cells, in order (see
+        #: ``set_notebook_functions``).
+        self._notebook_bound_methods: dict[str, list[str]] = {}
         #: The notebook's cells, joined (see ``set_notebook_functions``): a
         #: statement found in them is the notebook's (``in_notebook``).
         self._notebook_text = ""
@@ -355,9 +362,13 @@ class StatementLineage:
         self._notebook_cells = list(notebook_cells)
         self._notebook_statements = None
         sources: dict[str, str] = {}
+        bound: dict[str, list[str]] = {}
         for code in notebook_cells:
             sources.update(cell_definitions(code, (ast.FunctionDef, ast.AsyncFunctionDef)))
+            for name, attribute in cell_bound_methods(code):
+                bound.setdefault(name, []).append(attribute)
         self._notebook_functions = sources
+        self._notebook_bound_methods = bound
 
     @property
     def notebook_functions(self) -> Mapping[str, str]:
@@ -538,6 +549,40 @@ class StatementLineage:
                 mutated |= unseen
         return mutated
 
+    def _bound_method_receivers(self, tree: ast.Module, virtual_modules: set[str] | None) -> set[str]:
+        """The receivers *tree* changes by calling a bound method kept under
+        a name: ``put(3)`` below ``put = bag.append`` changes ``bag``, as
+        ``bag.append(3)`` does. The call's text names only ``put``; the
+        runtime sees ``bag`` change as it runs (`EffectsRecord`), and the
+        simulation, with no run to go by (a fresh kernel), reads the
+        notebook's ``put = bag.append``, taken only while the walk's edges
+        still link ``put`` to ``bag``: rebound since, it holds another
+        object. The call spelt out is decided by the receiver rules, an
+        undecided receiver assumed to change, as ``bag.append(3)`` is."""
+        known = self._notebook_bound_methods
+        if not known:
+            return set()
+        bound: dict[str, str] = {}
+        for node in walk_tree(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in known):
+                continue
+            name = node.func.id
+            linked = self.edges.get(name, ())
+            for attribute in reversed(known[name]):
+                parsed = parse_cached(attribute)
+                if parsed is None or not parsed.body or not isinstance(parsed.body[0], ast.Expr):
+                    continue
+                if attribute_root(parsed.body[0].value) in linked:
+                    bound[name] = attribute
+                    break
+        spelt = calls_through_bound_methods(tree, bound)
+        if spelt is None:
+            return set()
+        classes = classify_receivers(
+            spelt, self.shell.user_ns, lambda: None, arguments=(), virtual_modules=virtual_modules or ()
+        )
+        return set(classes.mutated | classes.unknown_receivers)
+
     def reads_writes(
         self,
         stmt_code: str,
@@ -583,6 +628,7 @@ class StatementLineage:
                 else lambda changed: self._inputs_moved(inputs - outputs - changed, virtual_lineage, stmt_code),
             )
             outputs |= effects.arg_mutations
+            outputs |= self._bound_method_receivers(tree, virtual_modules)
         if not is_control_body(stmt_code):
             # A statement that sets state on a local module changes the
             # module, as the runtime routes it (``MutationRouting.route``).
