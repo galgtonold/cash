@@ -241,8 +241,11 @@ class UnsavedEdits:
         again on a ``KEPT`` rebuilt without the call above it, and printed
         ``[1, 1]`` where plain Python prints ``[2, 1]``.
         """
+        shell = getattr(self.statements, "shell", None)
+        user_ns = getattr(shell, "user_ns", None)
+        if user_ns is None:
+            return set()
         store = self.tracking_state.lineage
-        user_ns = self.statements.shell.user_ns
         codes = self.tracking_state.executed_cell_codes
         below = range(current_cell_idx, len(notebook_cells))
 
