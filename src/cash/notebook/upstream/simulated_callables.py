@@ -70,6 +70,9 @@ class SimulatedCallables:
         #: ``functools.lru_cache``'s calls the body, so a statement calling
         #: it reads them at the call, as a call of a plain ``def`` does.
         self._decorated: dict[str, VirtualCallable] = {}
+        #: The names a simulated ``def`` or import binds: the ones
+        #: `held_defs` looks up.
+        self._names: set[str] = set()
 
     def register_def(self, stmt_code: str, tree: ast.Module | None, virtual_lineage: Mapping[str, str]) -> None:
         """Remember a simulated ``def`` under its lineage (see ``VirtualCallable``).
@@ -103,6 +106,7 @@ class SimulatedCallables:
             self._decorated[virtual_callable_key(lineage, node.name)] = VirtualCallable(
                 source_identity_digest(stmt_code), code
             )
+            self._names.add(node.name)
             return
         if len(self.by_lineage) >= self.MAX_CALLABLES:
             self.by_lineage.clear()
@@ -111,6 +115,49 @@ class SimulatedCallables:
             source_identity_digest(stmt_code), code
         )
         self._def_sources[virtual_callable_key(lineage, node.name)] = stmt_code
+        self._names.add(node.name)
+
+    def held_defs(self, virtual_lineage: Mapping[str, str]) -> dict[str, str]:
+        """``name -> lineage`` for each name *virtual_lineage* holds at a
+        simulated ``def`` or imported callable: what `carry_defs` compares
+        with after a statement. Read without noting a read
+        (``RecordingLineage``): a statement that moves one reads it."""
+        if not self._names:
+            return {}
+        peek = dict.get if isinstance(virtual_lineage, dict) else type(virtual_lineage).get
+        held = {}
+        for name in self._names:
+            lineage = peek(virtual_lineage, name)
+            if lineage:
+                key = virtual_callable_key(lineage, name)
+                if key in self.by_lineage or key in self._decorated:
+                    held[name] = lineage
+        return held
+
+    def carry_defs(self, held: Mapping[str, str], virtual_lineage: Mapping[str, str], rebound: set[str] | None) -> None:
+        """Keep each function of *held* under the lineage a statement moved
+        its name to without binding the name again (*rebound*: the names the
+        statement binds; None when not known, which carries none).
+
+        A call of a ``@cash.cache`` function changes what its wrapper holds
+        (its hit counts), so the statement changes the name, as a call of a
+        function changing its closure does; ``f.tag = 1`` changes ``f``. Its
+        lineage moves on, and the name still holds the same function. A
+        statement below calling it reads the globals of the same body:
+        without this, `callee_globals` found no ``def`` under the new
+        lineage, and after a restart ``RATE = 1`` above ``s = priced(5)``
+        was not run again."""
+        if rebound is None:
+            return
+        peek = dict.get if isinstance(virtual_lineage, dict) else type(virtual_lineage).get
+        for name, before in held.items():
+            after = peek(virtual_lineage, name)
+            if not after or after == before or name in rebound:
+                continue
+            old, new = virtual_callable_key(before, name), virtual_callable_key(after, name)
+            for table in (self.by_lineage, self._def_sources, self._decorated):
+                if old in table and len(table) < self.MAX_CALLABLES:
+                    table.setdefault(new, table[old])
 
     def def_source(self, name: str, virtual_lineage: Mapping[str, str]) -> str | None:
         """The text of the simulated ``def`` *name* is bound to here, or None."""
@@ -169,6 +216,7 @@ class SimulatedCallables:
                     self._imported_classes[virtual_callable_key(lineage, name)] = digest
                 elif isinstance(code, types.CodeType):
                     self.by_lineage.setdefault(virtual_callable_key(lineage, name), VirtualCallable(digest, code))
+                    self._names.add(name)
 
     def callee_lineages(
         self,

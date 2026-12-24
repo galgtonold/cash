@@ -164,7 +164,7 @@ example `stmt:ffd3d255…`.
   itself, and the digest also goes into the lineage of what the statement
   assigns.
 
-<!-- claim: cash/notebook/upstream/simulated_callables.py:SimulatedCallables.register_def @61e3cec5 -->
+<!-- claim: cash/notebook/upstream/simulated_callables.py:SimulatedCallables.register_def @e566cc4d -->
 After a restart, cash computes these keys from the notebook's code before
 your `def` cells have run again, so a statement that calls a notebook
 function still hits.
