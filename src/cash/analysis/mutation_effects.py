@@ -33,6 +33,7 @@ from .._user_attrs import has_attribute, static_attr
 from ..content_hashers import builtin_hash_family
 from ..exceptions import SOURCE_RETRIEVAL_ERRORS
 from ..install_paths import is_user_code_file
+from ..loaded_modules import loaded_module
 from ..source_reading import getsource
 from ..tracking.randomness.state import rng_carrier_kind
 from ..value_types import BUILTIN_NAMES
@@ -713,13 +714,33 @@ def _iterable_roots(node: ast.expr, names: _LoopNames | None = None) -> set[str]
 _IPYTHON_NAMES = frozenset({"In", "Out", "exit", "quit", "get_ipython"})
 
 
+def _ipythons_own(name: str, value: Any) -> bool:
+    """Whether *name* is one IPython binds in the user namespace rather than
+    the user's data: ``In``, ``Out``, ``exit``, ``quit``, ``get_ipython``,
+    and the ``open`` IPython puts there while it is its own wrapper.
+
+    Taken as a variable, that ``open`` got a lineage from a statement
+    taken as changing every variable, no cell binds it, so the check of
+    the next cell dropped it from the namespace and re-ran the cells
+    above to bring it back."""
+    if name in _IPYTHON_NAMES:
+        return True
+    shell = loaded_module("IPython.core.interactiveshell") if name == "open" else None
+    return shell is not None and value is attribute_or(shell, "_modified_open", _NO_SHELL_OPEN)
+
+
+_NO_SHELL_OPEN = object()
+
+
 def _mutable_globals(names: _LoopNames) -> set[str]:
     """Every variable of the notebook a call could change in place."""
     namespace = names.namespace or {}
     return {
         name
         for name in namespace
-        if not name.startswith("_") and name not in _IPYTHON_NAMES and _watchable(name, namespace, names.is_module)
+        if not name.startswith("_")
+        and not _ipythons_own(name, namespace.get(name))
+        and _watchable(name, namespace, names.is_module)
     }
 
 
@@ -1766,17 +1787,13 @@ def statement_effects(
     )
 
 
-#: Names IPython binds in a notebook's namespace, which no statement writes into.
-_IPYTHON_NAMES = frozenset({"In", "Out", "exit", "quit", "get_ipython"})
-
-
 def every_variable(namespace: Mapping[str, Any]) -> frozenset[str]:
     """The notebook's variables: each name *namespace* binds that is not
-    private, IPython's own, or a module."""
+    private, IPython's own (`_ipythons_own`), or a module."""
     return frozenset(
         name
         for name, value in list(namespace.items())
-        if not name.startswith("_") and name not in _IPYTHON_NAMES and not instance_of(value, types.ModuleType)
+        if not name.startswith("_") and not _ipythons_own(name, value) and not instance_of(value, types.ModuleType)
     )
 
 
