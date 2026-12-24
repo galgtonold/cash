@@ -34,6 +34,7 @@ from ...analysis.namespace_effects import (
     resolve_literal_path,
     statement_calls_user_writer,
     statement_handed_callables,
+    statement_read_paths,
     statement_removed_paths,
     statement_written_paths,
 )
@@ -359,6 +360,7 @@ class FileWriterScheduler:
             stale_exports=stale_exports,
         )
         writer_indices = self._writers_undone_by_reruns(simulation_trace, scheduled, writer_indices)
+        writer_indices = self._writers_overwritten_below_a_reread(simulation_trace, scheduled, writer_indices)
         # A writer already in the plan, as the producer of a name it also
         # changes (`with open(p, 'wb') as f: pickle.dump(payload, f)` when its
         # watch counts `payload`), writes as much as one scheduled here: what
@@ -551,6 +553,93 @@ class FileWriterScheduler:
                         w,
                         entry.stmt_code[:60],
                     )
+        return sorted(chosen)
+
+    def _writers_overwritten_below_a_reread(
+        self, simulation_trace: list, scheduled: set[int], writer_indices
+    ) -> list[int]:
+        """*writer_indices* and the writers whose file a statement this repair
+        re-runs reads after a statement below it wrote the file again.
+
+        ``open('o.txt', 'w').write('abcd')``, then ``l = [len(open('o.txt').read())]``,
+        then ``open('o.txt', 'w').write('xy')``: when the repair runs the read
+        again, the file holds what the write below it left, and ``l`` got the
+        length of ``'xy'`` where running the cells from the top reads
+        ``'abcd'``. The last writer of the file above the read runs again
+        before it, as the cells from the top run it; the writes below it
+        follow (:meth:`_writers_undone_by_reruns`). Only a write that can be
+        repeated, only when the file is not already as it left it, and not
+        when a write below appends, which is never re-fired.
+        """
+        positions = self.writer_positions(simulation_trace)
+        if len(positions) < 2:
+            return list(writer_indices)
+        chosen = set(writer_indices)
+        namespace = {**self._path_bindings(simulation_trace), **(self._user_ns() or {})}
+        efd = self.tracking_state.executed_file_deps
+        written: dict[int, set[str]] = {}
+
+        def forms_of(w: int) -> set[str]:
+            if w not in written:
+                paths = self._writer_paths(simulation_trace[w].stmt_code, simulation_trace) or ()
+                written[w] = {f for p in paths for f in self._normalize_path_forms(p)}
+            return written[w]
+
+        for r in sorted(scheduled):
+            if not positions[0] < r < positions[-1]:
+                continue
+            entry = simulation_trace[r]
+            try:
+                reads = statement_read_paths(entry.stmt_code, namespace=namespace)
+            except (SyntaxError, ValueError, TypeError):
+                reads = None
+            if reads is None:
+                # What the tracker recorded behind its outputs: a superset of
+                # what it read.
+                reads = set()
+                for o in entry.outputs:
+                    dep = efd.get(o)
+                    if dep:
+                        reads.update(dep.keys() if has_attribute(dep, "keys") else dep)
+            if not reads:
+                continue
+            read_forms = {f for p in reads for f in self._normalize_path_forms(p)}
+            below = [w for w in positions if w > r and forms_of(w) & read_forms]
+            if not below:
+                continue
+            # An append below is never re-fired: the file would end without
+            # what it adds.
+            if any(
+                w not in scheduled
+                and statement_write_repeatability(simulation_trace[w].stmt_code) == REPEATABILITY_ACCUMULATING
+                for w in below
+            ):
+                continue
+            above = [w for w in positions if w < r and forms_of(w) & read_forms]
+            if not above or above[-1] in chosen or above[-1] in scheduled:
+                continue
+            w = above[-1]
+            code = simulation_trace[w].stmt_code
+            inputs = self._writer_inputs(simulation_trace[w].inputs, simulation_trace, code)
+            user_ns = self._user_ns()
+            if (
+                statement_write_repeatability(code) == REPEATABILITY_ACCUMULATING
+                or self._rewrites_what_it_read(code, inputs, simulation_trace)
+                or (user_ns and any(is_write_stream(user_ns.get(v)) for v in inputs))
+            ):
+                continue
+            runtime_lineage = self.tracking_state.variable_lineage
+            if self._writer_output_already_fresh(
+                code, inputs, None, runtime_lineage, simulation_trace=simulation_trace, index=w
+            ):
+                continue
+            chosen.add(w)
+            logger.debug(
+                "[UPSTREAM] Scheduling writer [%s] whose file a write below re-run read [%s] overwrote: %s",
+                w,
+                r,
+                code[:60],
+            )
         return sorted(chosen)
 
     def _whole_cell_writers(self, simulation_trace: list, writer_indices, scheduled) -> list[int]:
