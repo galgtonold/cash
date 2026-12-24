@@ -117,6 +117,29 @@ def _parts_read_by_defs(simulation_trace: list, i: int, functions: set[str], nam
     return frozenset(found) if seen else None
 
 
+def _defs_change(simulation_trace: list, i: int, functions: set[str], name: str) -> bool:
+    """Whether the body of one of the notebook's *functions*, as its latest
+    ``def`` or ``class`` above statement *i* spells it, changes the global
+    *name*: calls a method on it, stores into it, or binds it as a global."""
+    for function in sorted(functions):
+        p = latest_producer(simulation_trace, function, before=i)
+        if p is None or not _is_definition(simulation_trace[p].stmt_code):
+            continue
+        tree = parse_cached(textwrap.dedent(strip_markers(simulation_trace[p].stmt_code)))
+        for node in walk_tree(tree) if tree is not None else ():
+            if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+                return True
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                receiver = node.func.value
+                if isinstance(receiver, ast.Name) and receiver.id == name:
+                    return True
+            if isinstance(node, (ast.Subscript, ast.Attribute)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                base = node.value
+                if isinstance(base, ast.Name) and base.id == name:
+                    return True
+    return False
+
+
 def _is_control_code(code: str) -> bool:
     """Is *code* a loop, branch, ``with`` or ``try`` (simulated as one unit)?"""
     return code.lstrip().startswith(("for ", "async for ", "while ", "if ", "with ", "async with ", "try:", "try "))
@@ -655,7 +678,10 @@ class ReexecutionPlanner:
         statement below the re-run one made, that statement is not the
         re-run one itself, and its text does not change only parts of the
         global that the functions' definitions never read (``C['t'].append(1)``
-        below a function reading ``C['r']``: `_parts_used`). A generator or
+        below a function reading ``C['r']``: `_parts_used`). Nor when the
+        change is not spelled by the text below (a function it calls made
+        it), or the functions change the global themselves (``CALLS.append``
+        in a method: a log of what they did, `_defs_change`). A generator or
         an iterator is left to the passes that redraw it, and a module
         carries its own key.
         """
@@ -729,6 +755,15 @@ class ReexecutionPlanner:
         # Spelled apart: ``C['t'].append(1)`` below, and the functions read
         # only ``C['r']``. A re-run reads what a run from the top reads.
         changed = _parts_used(parse_cached(strip_markers(below.stmt_code)), name)
+        if changed is not None and not changed:
+            # Changed through a function the statement below calls, not by
+            # its text: an effect (a call log the very functions keep), not
+            # a setting the cells spell.
+            return None
+        if _defs_change(simulation_trace, i, reached, name):
+            # The functions keep it themselves (``CALLS.append(name)``): what
+            # it holds is what they did, not what they compute from.
+            return None
         read = _parts_read_by_defs(simulation_trace, i, reached, name) if changed else None
         if changed and read is not None and changed.isdisjoint(read):
             return None
