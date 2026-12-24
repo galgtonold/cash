@@ -494,8 +494,8 @@ class ReexecutionPlanner:
         self, stmts_to_run_indices: list[int], simulation_trace: list
     ) -> UpstreamRepairGap | None:
         """The gap, when the plan re-runs a statement that reads an
-        environment variable or the data of a module of the user's that a
-        statement of the notebook changed since it ran.
+        environment variable a statement of the notebook changed since it
+        ran (`recorded_reads.changed_since_read`).
 
         The simulation keys such a statement with what it read when it ran
         (`recorded_reads.choose`), as a run from the top reads it above a

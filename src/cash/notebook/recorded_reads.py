@@ -112,8 +112,8 @@ class ReadRecord:
     #: which the simulation reads in place of its own (``compute_cache_key``).
     callees_by_code: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: A statement's text -> what it read when the runtime last keyed it, for
-    #: one that reads any: the upstream check re-runs a statement only where
-    #: it would read what it read then (`changed_since_read`).
+    #: one that reads the environment: the upstream check re-runs a statement
+    #: only where it would read what it read then (`changed_since_read`).
     read_by_code: dict[str, ReadParts] = field(default_factory=dict)
     #: ``(kind, label)`` of every value a record holds: what :func:`snapshot` watches.
     watched: set[tuple[str, str]] = field(default_factory=set)
@@ -417,22 +417,26 @@ def changed_since_read(
     writes: Mapping[str, Write] | None,
     in_notebook: Callable[[str], bool] | None,
 ) -> tuple[str, Write] | None:
-    """The first value *live* holds that a statement of the notebook changed
-    since a statement read *recorded*, as ``(label, the change)``; None when
-    none was. A key the simulation builds takes the recorded value there
-    (:func:`choose`), and the statement, run again, reads the new one: what
-    it gives is not what the simulation took it for."""
+    """The first environment read *live* holds that a statement of the
+    notebook changed since a statement read *recorded*, as ``(label, the
+    change)``; None when none was. A key the simulation builds takes the
+    recorded value there (:func:`choose`), and the statement, run again,
+    reads the new one: what it gives is not what the simulation took it for.
+
+    Not module data: a statement reaches it through every function and
+    class of the module it hands over, called or not (``pickle.dump([m.Order]
+    + rows, f)`` reaches what ``Order``'s methods read), so a change to it
+    says much less about what a re-run gives."""
     if in_notebook is None or not writes:
         return None
-    for kind, rec, now in ((_ENV, recorded.env, live.env), (_MOD, recorded.mod, live.mod)):
-        seen = dict(rec)
-        for label, digest in now:
-            old = seen.get(label)
-            if old is None or old == digest:
-                continue
-            write = writes.get(f"{kind}:{label}")
-            if write is not None and write.digest == digest and in_notebook(write.code):
-                return label, write
+    seen = dict(recorded.env)
+    for label, digest in live.env:
+        old = seen.get(label)
+        if old is None or old == digest:
+            continue
+        write = writes.get(f"{_ENV}:{label}")
+        if write is not None and write.digest == digest and in_notebook(write.code):
+            return label, write
     return None
 
 

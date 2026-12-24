@@ -1250,7 +1250,7 @@ def _recorded_reads_component(
         digest = hashlib.sha256(statement.encode("utf-8")).hexdigest()
         if ctx.record_reads:
             record.seen[digest] = live
-            if by_code and (live.env or live.mod):
+            if by_code and live.env:
                 record.read_by_code[code] = live
             elif by_code:
                 record.read_by_code.pop(code, None)

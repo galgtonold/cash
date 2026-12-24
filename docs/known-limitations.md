@@ -500,7 +500,7 @@ adds to a module (the registry its first warning creates) is not a setting.
 
 ### A setting on your module or the environment, run out of order
 
-<!-- claim: cash/notebook/cache_key.py:_recorded_reads_component @c558425d, cash/notebook/recorded_reads.py:choose @515ac169 -->
+<!-- claim: cash/notebook/cache_key.py:_recorded_reads_component @2119ef99, cash/notebook/recorded_reads.py:choose @515ac169 -->
 A cell that sets data on one of your modules (`mylib.K = 7`,
 `mylib.CONFIG["k"] = 7`, `mylib.set_k(7)`) or an environment variable
 (`os.environ["MODE"] = "b"`) reaches the statements that read it, in your
@@ -511,12 +511,12 @@ statements that read it, and cash answers as a plain kernel would, with what
 they read when they ran, not as a top-to-bottom run would. **Fix:** run the
 notebook, or the cells from the edited one down.
 
-<!-- claim: cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @d88b2312 -->
-The same holds when a cell you run on its own changes in place a value such
-a statement made (`x = [mode()]`, then `x.append(5)` below
+<!-- claim: cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @98d792b6 -->
+The same holds when a cell you run on its own changes in place a value a
+statement reading an environment variable made (`x = [mode()]`, then `x.append(5)` below
 `os.environ["MODE"] = "b"`). cash would normally rebuild the value as the
 cells above leave it before the cell runs again, but the statement would now
-read the new setting, so cash runs the cell as written, on the value in
+read the new value, so cash runs the cell as written, on the value in
 memory, as a plain kernel does, and says so with
 [NOTEBOOK-REPAIR-GAP](warnings.md#notebook-repair-gap).
 
