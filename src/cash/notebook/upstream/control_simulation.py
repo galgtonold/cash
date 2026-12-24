@@ -273,7 +273,7 @@ class ControlSimulation:
         # What the runtime left behind when it last ran this very structure
         # (see TrackingState.control_outcomes): the files it read, and the
         # lineages it produced.
-        recorded = self._recorded_outcome(stmt_code, virtual_lineage, occurrence_index)
+        recorded = self._recorded_outcome(stmt_code, virtual_lineage, occurrence_index, input_hashes)
         stored_lineages: dict[str, str] = {}
         if recorded is not None:
             # The cell's snapshot must know these files, or the next check
@@ -386,12 +386,17 @@ class ControlSimulation:
         return inputs, input_hashes
 
     def _recorded_outcome(
-        self, stmt_code: str, virtual_lineage: Mapping[str, str], occurrence_index: int = 0
+        self,
+        stmt_code: str,
+        virtual_lineage: Mapping[str, str],
+        occurrence_index: int = 0,
+        input_hashes: Mapping[str, str] | None = None,
     ) -> ControlOutcome | None:
         """The outcome the runtime recorded for *stmt_code*: this session's
-        (for that copy in its cell), else an earlier kernel's that may still
-        be trusted."""
-        recorded = self.tracking_state.control_outcomes.get(outcome_key(stmt_code, occurrence_index))
+        (for that copy in its cell; the run that read *input_hashes*, when
+        one did, as a second cell of the same text may have run since),
+        else an earlier kernel's that may still be trusted."""
+        recorded = self.tracking_state.control_outcome(outcome_key(stmt_code, occurrence_index), input_hashes)
         if recorded is None:
             variable_lineage = self.tracking_state.variable_lineage
             recorded = self.probe.control_outcome(
@@ -417,7 +422,7 @@ class ControlSimulation:
         answers the names the record is looked up by (an earlier kernel's
         outcome is keyed by more than the inputs)."""
         try:
-            recorded = self._recorded_outcome(stmt_code, lineage)
+            recorded = self._recorded_outcome(stmt_code, lineage, input_hashes=input_hashes)
             return (
                 recorded is not None
                 and recorded[0] == input_hashes

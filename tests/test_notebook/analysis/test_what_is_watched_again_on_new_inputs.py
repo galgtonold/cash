@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 
 from cash.analysis.namespace_effects import callee_handed_globals, rewatch_exempt
+from cash.notebook.tracking_state import TrackingState
 from cash.notebook.upstream._types import TraceEntry
 from cash.notebook.upstream.loop_rules import LoopRules
 from cash.source_norm import exact_source_digest
@@ -173,10 +174,8 @@ LOOP = "for k in (2, 5, 20):\n    rows.append(score(raw, k))"
 
 
 def _rules(entry_lineages: dict[str, str]) -> LoopRules:
-    tracking = SimpleNamespace(
-        control_outcomes={exact_source_digest(LOOP): (entry_lineages, {}, (), "")},
-        variable_lineage={},
-    )
+    tracking = TrackingState()
+    tracking.control_outcomes[exact_source_digest(LOOP)] = (entry_lineages, {}, (), "")
     return LoopRules(SimpleNamespace(user_ns={}), tracking)
 
 
@@ -199,6 +198,18 @@ def test_a_loop_whose_data_changed_loses_its_trust_when_it_lists_the_data():
 def test_a_loop_on_the_same_data_keeps_its_trust():
     rules = _rules({"rows": "r0", "raw": "same"})
     assert rules.loops_reading_changed_data({"rows"}, _trace("same"), {"k"}, {"rows", "k", "raw"}) == set()
+
+
+def test_a_loop_whose_copy_in_another_cell_ran_since_on_other_data_keeps_its_trust():
+    """The same loop text in a cell below ran last, on another ``raw``: the
+    record of this copy's own run is the one compared."""
+    tracking = TrackingState()
+    key = exact_source_digest(LOOP)
+    tracking.note_control_outcome(key, ({"rows": "r0", "raw": "same"}, {}, (), ""))
+    tracking.note_control_outcome(key, ({"rows": "r1", "raw": "other"}, {}, (), ""))
+    rules = LoopRules(SimpleNamespace(user_ns={}), tracking)
+    assert rules.loops_reading_changed_data({"rows"}, _trace("same"), {"k"}, {"rows", "k", "raw"}) == set()
+    assert rules.loops_reading_changed_data({"rows"}, _trace("new"), {"k"}, {"rows", "k", "raw"}) == {"rows"}
 
 
 # A helper read off a project module (``import btlib``; ``btlib.run_backtest``)

@@ -72,12 +72,16 @@ def _statement_texts(cell_code: str) -> frozenset[str]:
 
 
 @functools.lru_cache(maxsize=NOTEBOOK_VERSIONS)
-def _binds_unconditionally(cell: str, code: str | None, name: str) -> bool:
+def _binds_unconditionally(cell: str, code: str | None, name: str, *, loop_target: bool = False) -> bool:
     """Whether *code*, the statement that last bound *name*, stands as it is
     at the top level of *cell* and binds *name* whenever it runs: an
     assignment (not an augmented one, which reads what it binds), an import,
     a ``def`` or a ``class``. Not one under an ``if``, a loop or a ``try``,
-    which may not bind it next time."""
+    which may not bind it next time.
+
+    With *loop_target*, also a top-level ``for`` loop whose target binds
+    *name*: it binds it again on a run over the same items, which only the
+    caller can tell (by the lineage, which folds what the loop walked)."""
     if not code:
         return False
     tree = parse_cell_source(cell)
@@ -101,6 +105,8 @@ def _binds_unconditionally(cell: str, code: str | None, name: str) -> bool:
             return any((alias.asname or alias.name.split(".")[0]) == name for alias in node.names)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return node.name == name
+        if loop_target and isinstance(node, (ast.For, ast.AsyncFor)):
+            return any(isinstance(t, ast.Name) and t.id == name for t in ast.walk(node.target))
         return False
     return False
 
@@ -881,7 +887,12 @@ class UpstreamChecker:
         - the statement that bound it stands, as it ran, at the top level
           of that cell and binds the name unconditionally by its text
           (`_binds_unconditionally`; ``if m[0] > 7: n = [2]`` may not bind
-          it next time);
+          it next time). In a cell above, also a top-level ``for`` loop
+          binding it as its target, whose lineage, checked next, says it
+          walked what a run from the top walks: ``for row in n2`` re-run
+          on the way to ``n2`` bound ``row`` to a row of ``n2``, where the
+          ``for row in n6`` of a cell below that one, and above the cell,
+          had left a row of ``n6``;
         - the live lineage is the one a run from the top has where the cell
           starts (``simulated_lineage``).
 
@@ -922,7 +933,7 @@ class UpstreamChecker:
                     # name (``globals()['n']`` in a function it calls,
                     # ``__main__.n``), that is what it must read.
                     continue
-            if not _binds_unconditionally(notebook_cells[at], bound_by.get(name), name):
+            if not _binds_unconditionally(notebook_cells[at], bound_by.get(name), name, loop_target=not below):
                 continue
             if not below and state.simulated_lineage.get(name) != lineages.get(name):
                 # The statement that bound it is no longer what the cell
