@@ -31,7 +31,14 @@ from ..recorded_reads import changed_since_read, read_parts
 from ..stateful_carriers import carrier_kind_from_producer, stateful_carrier_kind
 from ..statement.derivation_edges import shared_object_partners, text_bound_names
 from ..statement.mutation_routing import functions_in
-from ._types import CellCheck, ClassificationResult, ReexecutionPlan, SimulationResult, latest_producer
+from ._types import (
+    CellCheck,
+    ClassificationResult,
+    ReexecutionPlan,
+    SimulationResult,
+    cell_holds_statement,
+    latest_producer,
+)
 from .carrier_fills import fills_carrier
 from .figure_writes import FigureWriteGuard
 from .file_writers import FileWriterScheduler
@@ -408,7 +415,7 @@ class ReexecutionPlanner:
             or self._writes_what_was_defined_again(stmts_to_run_indices, simulation_trace)
             or self._reads_a_setting_changed_since(stmts_to_run_indices, simulation_trace)
             or self._calls_on_a_global_changed_below(
-                stmts_to_run_indices, simulation_trace, virtual_lineage, virtual_modules
+                stmts_to_run_indices, simulation_trace, virtual_lineage, virtual_modules, check
             )
         )
         if gap is not None:
@@ -663,6 +670,7 @@ class ReexecutionPlanner:
         simulation_trace: list,
         virtual_lineage: dict[str, str],
         virtual_modules: set[str],
+        check: CellCheck | None = None,
     ) -> UpstreamRepairGap | None:
         """The gap, when the plan re-runs a statement whose called functions
         read a global at another version than a run from the top gives
@@ -686,9 +694,16 @@ class ReexecutionPlanner:
         in a method: a log of what they did, `_defs_change`). A generator or
         an iterator is left to the passes that redraw it, and a module
         carries its own key.
+
+        The statement below may be in the checked cell or under it, out of
+        the trace (`_changed_at_or_below`): ``box = Box(rated(3))``, with
+        ``rated`` reading ``CFG['tags']`` and ``CFG['tags'].append(4)`` in
+        the last cell, was rebuilt for a re-run of ``box.add(3)`` after Run
+        All and gave ``box.n`` 14, where plain Python keeps 13.
         """
         if not stmts_to_run_indices:
             return None
+        below_cell = self._changed_at_or_below(check)
         live = self.tracking_state.variable_lineage
         user_ns = self._user_ns()
         holds: dict[str, str | None] = {}
@@ -703,13 +718,33 @@ class ReexecutionPlanner:
                     callee = set()
                 reached = named | callee
                 for name in sorted(callee - named - outputs):
-                    gap = self._callee_read_gap(simulation_trace, i, name, reached, holds, live, user_ns)
+                    gap = self._callee_read_gap(simulation_trace, i, name, reached, holds, live, user_ns, below_cell)
                     if gap is not None:
                         return gap
             imports = import_only(entry.stmt_code)
             for name in entry.outputs or ():
                 holds[name] = None if imports else (entry.produced_lineages or {}).get(name)
         return None
+
+    def _changed_at_or_below(self, check: CellCheck | None) -> Callable[[str], tuple[str, int] | None] | None:
+        """For `_callee_read_gap`: the statement that last wrote a name and
+        the cell holding it, when that cell is the checked one or one under
+        it; None for a name last written above, or when the check holds no
+        cells."""
+        cells = getattr(check, "notebook_cells", None)
+        at = getattr(check, "current_cell_idx", None)
+        if not cells or at is None or at < 0:
+            return None
+        codes = self.tracking_state.executed_cell_codes
+
+        def find(name: str) -> tuple[str, int] | None:
+            code = codes.get(name)
+            if not code:
+                return None
+            code = strip_markers(code).strip()
+            return next(((code, c) for c in range(at, len(cells)) if cell_holds_statement(cells[c], code)), None)
+
+        return find
 
     @staticmethod
     def _callee_read_gap(
@@ -720,10 +755,13 @@ class ReexecutionPlanner:
         holds: Mapping[str, str | None],
         live: Mapping[str, str],
         user_ns: Mapping[str, Any],
+        below_cell: Callable[[str], tuple[str, int] | None] | None = None,
     ) -> UpstreamRepairGap | None:
         """`_calls_on_a_global_changed_below` for the global *name* the
         callees of re-run statement *i* read; *reached* names the functions
-        the statement reaches, its own names among them."""
+        the statement reaches, its own names among them. *below_cell* gives
+        the statement at or below the checked cell that last wrote a name,
+        with its cell (`_changed_at_or_below`)."""
         if name not in user_ns:
             return None
         value = user_ns[name]
@@ -751,12 +789,20 @@ class ReexecutionPlanner:
             ),
             None,
         )
-        if setter is None:
-            return None
-        entry, below = simulation_trace[i], simulation_trace[setter]
+        entry = simulation_trace[i]
+        if setter is not None:
+            below_code, below_cell_idx = simulation_trace[setter].stmt_code, simulation_trace[setter].cell
+        else:
+            # No statement above made the version the kernel holds: one in
+            # the checked cell or under it may have, which the trace does
+            # not hold.
+            found = below_cell(name) if below_cell is not None else None
+            if found is None:
+                return None
+            below_code, below_cell_idx = found
         # Spelled apart: ``C['t'].append(1)`` below, and the functions read
         # only ``C['r']``. A re-run reads what a run from the top reads.
-        changed = _parts_used(parse_cached(strip_markers(below.stmt_code)), name)
+        changed = _parts_used(parse_cached(strip_markers(below_code)), name)
         if changed is not None and not changed:
             # Changed through a function the statement below calls, not by
             # its text: an effect (a call log the very functions keep), not
@@ -769,7 +815,7 @@ class ReexecutionPlanner:
         read = _parts_read_by_defs(simulation_trace, i, reached, name) if changed else None
         if changed and read is not None and changed.isdisjoint(read):
             return None
-        logger.debug("[UPSTREAM] Plan re-runs [%s], whose callees read %r as [%s] below left it", i, name, setter)
+        logger.debug("[UPSTREAM] Plan re-runs [%s], whose callees read %r as %r below left it", i, name, below_code)
         return UpstreamRepairGap(
             f"Cash would re-run {entry.stmt_code.splitlines()[0][:60]!r}, whose functions read {name!r} "
             "as a statement below it changed it",
@@ -778,8 +824,8 @@ class ReexecutionPlanner:
                 f"the functions it calls would read {name!r} as a statement below it changed it, "
                 "not as a run from the top has it there"
             ),
-            producer=below.stmt_code,
-            cell_no=below.cell + 1 if below.cell >= 0 else None,
+            producer=below_code,
+            cell_no=below_cell_idx + 1 if below_cell_idx >= 0 else None,
             planned=True,
             after=True,
         )
