@@ -1217,7 +1217,7 @@ def _body_import_parts(modules: Iterable[str]) -> list[str]:
 
 
 def _recorded_reads_component(
-    code: str, ctx: CacheKeyContext, statement: str, held_code: bool = False
+    code: str, ctx: CacheKeyContext, statement: str, held_code: bool = False, by_code: bool = False
 ) -> tuple[str, str]:
     """What the environment reads in *code* return and what the data of the
     user's modules it reads holds (``recorded_reads.read_parts``), for its key.
@@ -1230,6 +1230,10 @@ def _recorded_reads_component(
     value a statement of the notebook changed is taken from the record. One
     changed outside the notebook's cells is read now
     (``recorded_reads.choose``).
+
+    With *by_code*, a statement's key, the runtime's reads are also kept by
+    the statement's text (``ReadRecord.read_by_code``), for the upstream
+    check's plan.
 
     With *held_code*, a call's key, also which function each module
     attribute it reaches holds now (``ReadParts.code_at``): within one
@@ -1246,6 +1250,10 @@ def _recorded_reads_component(
         digest = hashlib.sha256(statement.encode("utf-8")).hexdigest()
         if ctx.record_reads:
             record.seen[digest] = live
+            if by_code and live.env:
+                record.read_by_code[code] = live
+            elif by_code:
+                record.read_by_code.pop(code, None)
             watch(live, record)
         else:
             recorded = record.seen.get(digest)
@@ -1405,6 +1413,7 @@ def compute_cache_key(
         f"{namespace}:{source_hash}:{':'.join(input_hashes)}{func_component}{module_component}"
         f"{occurrence_component}{callee_component}",
         held_code=namespace == "call",
+        by_code=namespace == "stmt",
     )
     combined_hash_str += reads
     # A routine at a module's attribute the call reads that could not be

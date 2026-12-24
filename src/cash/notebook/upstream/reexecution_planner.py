@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from cash._user_attrs import has_attribute
-from cash.control_markers import iteration_digest
+from cash.control_markers import iteration_digest, strip_markers
 
 from ...analysis.ast_util import parse_cached, walk_tree
 from ...analysis.cacheability import statement_writes_files
@@ -22,6 +22,7 @@ from ..cache_key import statement_source_hash
 from ..call_key import TooMuchToLookThrough, holds_a_closure_with_state
 from ..consumables import is_consumable_unrestorable, is_write_stream
 from ..held_functions import defined_again_held
+from ..recorded_reads import changed_since_read, read_parts
 from ..stateful_carriers import carrier_kind_from_producer, stateful_carrier_kind
 from ..statement.derivation_edges import shared_object_partners, text_bound_names
 from ..statement.mutation_routing import functions_in
@@ -97,8 +98,12 @@ class ReexecutionPlanner:
         unsaved_edits: UnsavedEdits,
         callables: SimulatedCallables,
         probe: CacheProbe,
+        in_notebook: Callable[[str], bool] | None = None,
     ) -> None:
         self.shell = shell
+        #: Whether a statement is written in one of the notebook's cells
+        #: (`StatementLineage.in_notebook`).
+        self._in_notebook = in_notebook
         self.tracking_state = tracking_state
         self.classifier = classifier
         self.restorer = restorer
@@ -312,6 +317,7 @@ class ReexecutionPlanner:
             or self._failing_import_left_out(stmts_to_run_indices, simulation_trace)
             or self._past_a_forward_read(stmts_to_run_indices, simulation_trace, check)
             or self._writes_what_was_defined_again(stmts_to_run_indices, simulation_trace)
+            or self._reads_a_setting_changed_since(stmts_to_run_indices, simulation_trace)
         )
         if gap is not None:
             raise gap
@@ -482,6 +488,62 @@ class ReexecutionPlanner:
                     if gap is not None:
                         return gap
             remade.update(entry.outputs or ())
+        return None
+
+    def _reads_a_setting_changed_since(
+        self, stmts_to_run_indices: list[int], simulation_trace: list
+    ) -> UpstreamRepairGap | None:
+        """The gap, when the plan re-runs a statement that reads an
+        environment variable a statement of the notebook changed since it
+        ran (`recorded_reads.changed_since_read`).
+
+        The simulation keys such a statement with what it read when it ran
+        (`recorded_reads.choose`), as a run from the top reads it above a
+        setting below it. Re-run now, it reads the changed value, so it
+        gives what the simulation did not take it for: Run All of
+        ``os.environ['M'] = '9'`` with ``def mode()`` reading it, ``i =
+        mode() + 1``, then ``os.environ['M'] = '1'``, then a cell that hands
+        ``i`` to a function changing its argument; run alone again, that
+        cell's check re-ran ``i = mode() + 1`` and the cell got ``i == 2``
+        where every plain run has 10. Refused only on evidence: the value
+        read now is the one a statement of the notebook left.
+        """
+        record = self.tracking_state.reads
+        if record is None or not record.read_by_code or not stmts_to_run_indices:
+            return None
+        user_ns = self._user_ns()
+        for i in stmts_to_run_indices:
+            entry = simulation_trace[i]
+            recorded = record.read_by_code.get(entry.stmt_code)
+            if recorded is None:
+                continue
+            changed = changed_since_read(
+                recorded, read_parts(entry.stmt_code, user_ns), record.writes, self._in_notebook
+            )
+            if changed is None:
+                continue
+            label, write = changed
+            made = strip_markers(write.code).strip()
+            setter = next(
+                (
+                    simulation_trace[k]
+                    for k in range(len(simulation_trace) - 1, -1, -1)
+                    if strip_markers(simulation_trace[k].stmt_code).strip() == made
+                ),
+                None,
+            )
+            what = label.split(":", 1)[-1]
+            logger.debug("[UPSTREAM] Plan re-runs [%s], which reads %r as set since it ran", i, what)
+            return UpstreamRepairGap(
+                f"Cash would re-run {entry.stmt_code.splitlines()[0][:60]!r}, which reads {what!r} "
+                "as another statement set it since it ran",
+                stmt_code=entry.stmt_code,
+                error_text=f"it would read {what!r} as another statement set it since it ran, not as it read it then",
+                producer=write.code,
+                cell_no=setter.cell + 1 if setter is not None and setter.cell >= 0 else None,
+                planned=True,
+                after=True,
+            )
         return None
 
     @staticmethod

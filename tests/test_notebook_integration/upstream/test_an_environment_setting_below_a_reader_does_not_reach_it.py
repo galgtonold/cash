@@ -144,3 +144,32 @@ def test_a_setting_below_a_reader_whose_helper_changes_its_own_global(nb_runner,
     nb_runner.run_all()
     assert "K [5]" in nb_runner.get_output(6), nb_runner.get_raw_output(6)
     assert "S [1, 2]" in nb_runner.get_output(7), nb_runner.get_raw_output(7)
+
+
+@pytest.mark.parametrize(
+    ("reader", "last", "first", "again"),
+    [
+        ("i = mode() + 1", "l = push(list(push([1], i)), 5)\nprint('L', l)", "L [1, 10, 5]", "L [1, 10, 5]"),
+        ("x = [mode()]", "x.append(5)\nprint('L', x)", "L [9, 5]", "L [9, 5, 5]"),
+    ],
+)
+def test_the_last_cell_run_alone_after_run_all(nb_runner, var, reader, last, first, again):
+    """Its check rebuilt the value the last cell changes (or that cash
+    takes it to change: a function appending to its first argument) by
+    running the reader again, which read the ``'1'`` set below it: the cell
+    printed ``[1, 2, 5]``. The reader is not run again, and the cell runs as
+    written, on the values in memory, as a plain kernel runs it."""
+    cells = [
+        f"import os\nos.environ['{var}'] = '9'\ndef mode():\n    return int(os.environ['{var}'])",
+        reader,
+        "def push(items, x):\n    items.append(x)\n    return items",
+        f"os.environ['{var}'] = '1'",
+        last,
+    ]
+    nb_runner.create_notebook(cells)
+    nb_runner.start_kernel()
+    nb_runner.run_all()
+    assert first in nb_runner.get_output(5), nb_runner.get_raw_output(5)
+    nb_runner.run_cell(5)
+    assert again in nb_runner.get_output(5), nb_runner.get_raw_output(5)
+    assert "NOTEBOOK-REPAIR-GAP" in nb_runner.get_raw_output(5), nb_runner.get_raw_output(5)[-600:]
