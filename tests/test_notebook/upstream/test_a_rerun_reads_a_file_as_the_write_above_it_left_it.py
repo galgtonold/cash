@@ -44,7 +44,7 @@ def test_the_last_cell_run_again_reads_the_file_the_write_above_left(cash_magics
     assert ns["l"] == [4, 2, 9]
     assert ns["n"][1][0] is ns["l"]
     # The write below the read runs again after it, as from the top.
-    assert (tmp_path / "o.txt").read_text() == "xy"
+    assert (tmp_path / "o.txt").read_text(encoding="utf-8") == "xy"
 
 
 def test_a_file_no_write_below_changes_is_read_as_it_is(cash_magics, capsys, tmp_path, monkeypatch):
@@ -57,4 +57,4 @@ def test_a_file_no_write_below_changes_is_read_as_it_is(cash_magics, capsys, tmp
     _run(cash_magics, 3, cells)
 
     assert _printed(capsys) == ["15"]
-    assert (tmp_path / "o.txt").read_text() == "abcd"
+    assert (tmp_path / "o.txt").read_text(encoding="utf-8") == "abcd"
