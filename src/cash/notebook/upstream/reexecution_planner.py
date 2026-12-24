@@ -688,10 +688,12 @@ class ReexecutionPlanner:
         statement below the re-run one made, that statement is not the
         re-run one itself, and its text does not change only parts of the
         global that the functions' definitions never read (``C['t'].append(1)``
-        below a function reading ``C['r']``: `_parts_used`). Nor when the
-        change is not spelled by the text below (a function it calls made
-        it), or the functions change the global themselves (``CALLS.append``
-        in a method: a log of what they did, `_defs_change`). A generator or
+        below a function reading ``C['r']``: `_parts_used`), and the functions
+        do not change the global themselves (``CALLS.append`` in a method: a
+        log of what they did, `_defs_change`). A change made through a helper
+        the statement below calls (``set_k(0)``, whose body does ``CFG['k'] =
+        0``) is refused as one its text spells: the kernel holds the changed
+        version either way, and the text tells no part apart. A generator or
         an iterator is left to the passes that redraw it, and a module
         carries its own key.
 
@@ -802,12 +804,10 @@ class ReexecutionPlanner:
             below_code, below_cell_idx = found
         # Spelled apart: ``C['t'].append(1)`` below, and the functions read
         # only ``C['r']``. A re-run reads what a run from the top reads.
-        changed = _parts_used(parse_cached(strip_markers(below_code)), name)
-        if changed is not None and not changed:
-            # Changed through a function the statement below calls, not by
-            # its text: an effect (a call log the very functions keep), not
-            # a setting the cells spell.
-            return None
+        # A text that never spells the global changed it through a helper it
+        # calls (``set_k(0)``, whose body does ``CFG['k'] = 0``): no part is
+        # told apart, so it counts as changed whole.
+        changed = _parts_used(parse_cached(strip_markers(below_code)), name) or None
         if _defs_change(simulation_trace, i, reached, name):
             # The functions keep it themselves (``CALLS.append(name)``): what
             # it holds is what they did, not what they compute from.
