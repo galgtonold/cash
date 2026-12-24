@@ -33,6 +33,7 @@ from ..diagnostics import warn_diagnostic
 from ..exceptions import CashWarning
 from .callee_reach import module_holders
 from .lineage_formula import imported_from, module_source_component, read_module_source_hash
+from .recorded_reads import imported_data_moved
 from .upstream.mismatch_classifier import import_only
 
 if TYPE_CHECKING:
@@ -330,6 +331,10 @@ class ModuleInvalidator:
                 return False
             current = module_source_component(processor.function_tracker, var_value, var_name, code)
             if current != recorded:
+                return False
+            # Data the reload put back other than the import bound (a cell
+            # changed ``CONFIG`` in place before the run that imported it).
+            if imported_data_moved(state.reads, code, var_name):
                 return False
             module = sys.modules.get(source[0])
             if module is None or not has_attribute(module, source[1]):

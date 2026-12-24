@@ -92,11 +92,15 @@ decorator, [Writing cache-safe cells](../known-limitations.md) for notebooks.
       notebook order. One you edited and have not run yet does not.
     - **A global that a called function reads**, even one bound below the
       statement.
+    <!-- claim: cash/notebook/recorded_reads.py:imported_data_component @7e6ef452 -->
     - **The data of a local module it reads**, directly or through the
       module's functions and their helpers, a decorated function's body
       and the methods of your classes (`model.predict(2)`): `mylib.K = 7`,
       `mylib.CONFIG["k"] = 7` or `mylib.set_k(7)` in a cell above re-runs
-      `mylib.from_k(10)`. A function or an object of your class kept in that
+      `mylib.from_k(10)`. A name a `from mylib import CONFIG` binds is
+      that data too: a Run All after a cell changed `CONFIG["k"]` imports
+      the changed dict, as a plain kernel does, and what reads `CONFIG`
+      runs again. A function or an object of your class kept in that
       data (`mylib.REG["a"] = a`, `mylib.set_handler(H())`) counts by its
       code too, so editing its body re-runs the reader. A global that a
       function the statement calls changes itself (a counter) is left out,
