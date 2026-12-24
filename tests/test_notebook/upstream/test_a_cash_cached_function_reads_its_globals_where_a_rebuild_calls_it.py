@@ -10,7 +10,8 @@ right. A call of a ``@cash.cache`` function changes what its wrapper holds,
 so a run records the statement as changing ``priced`` and the simulation
 moves the name's lineage on. The rebuild looked up the ``def`` the name
 holds under that new lineage, found none, did not see that the call reads
-``RATE``, and ran ``s = ...`` without the ``RATE = 1`` above it.
+``RATE``, and ran ``s = ...`` without the ``RATE = 1`` above it. A plain
+function an attribute was set on (``priced.tag = 1``) moved the same way.
 
 The record of what a run changed is metadata a later kernel reads, which
 only a file tier keeps; the expected value of each case is what plain
@@ -34,6 +35,10 @@ CASES = {
         "out = (a, b)",
     ),
     "a call in the cell run": ([CACHED, "a = priced(1)", "RATE = 1"], "out = priced(5)"),
+    "a plain function an attribute was set on": (
+        ["RATE = 3\ndef priced(x):\n    return x * RATE", "priced.tag = 1", "RATE = 1\ns = priced(5)"],
+        "out = s",
+    ),
 }
 
 #: Right before the fix too: ``functools.lru_cache``'s wrapper is no
