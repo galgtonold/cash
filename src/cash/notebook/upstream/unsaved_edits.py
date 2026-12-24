@@ -12,6 +12,7 @@ import ast
 import logging
 from typing import TYPE_CHECKING
 
+from cash._user_attrs import attribute_or
 from cash.control_markers import strip_markers
 
 from ...analysis.code_analyzer import CodeAnalyzer, clean_cell_source, parse_cell_source
@@ -241,8 +242,8 @@ class UnsavedEdits:
         again on a ``KEPT`` rebuilt without the call above it, and printed
         ``[1, 1]`` where plain Python prints ``[2, 1]``.
         """
-        shell = getattr(self.statements, "shell", None)
-        user_ns = getattr(shell, "user_ns", None)
+        shell = attribute_or(self.statements, "shell")
+        user_ns = attribute_or(shell, "user_ns")
         if user_ns is None:
             return set()
         store = self.tracking_state.lineage

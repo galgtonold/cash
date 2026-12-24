@@ -10,7 +10,7 @@ import types
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
-from cash._user_attrs import has_attribute, own_dict, static_attr
+from cash._user_attrs import attribute_or, has_attribute, own_dict, static_attr
 from cash.control_markers import iteration_digest, strip_markers
 
 from ...analysis.ast_util import parse_cached, walk_tree
@@ -731,8 +731,8 @@ class ReexecutionPlanner:
         the cell holding it, when that cell is the checked one or one under
         it; None for a name last written above, or when the check holds no
         cells."""
-        cells = getattr(check, "notebook_cells", None)
-        at = getattr(check, "current_cell_idx", None)
+        cells = attribute_or(check, "notebook_cells")
+        at = attribute_or(check, "current_cell_idx")
         if not cells or at is None or at < 0:
             return None
         codes = self.tracking_state.executed_cell_codes
