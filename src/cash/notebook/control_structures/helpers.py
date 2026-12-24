@@ -397,6 +397,10 @@ def update_lineage_after_execution(
             # it: the simulation moves what it binds without moving what it
             # shares an object with (``ControlSimulation._bump_mutated``).
             through=mutated_vars - (set(rebound_only) - changed_by_text),
+            # What it changed through another name (``n = [l]`` before ``for
+            # i in xs: l.append(i)``), whose session hash follows as a single
+            # statement's partners' do (`replay_derivation_bumps`).
+            followed=mutated_vars - changed_by_text,
         )
 
 
@@ -738,6 +742,7 @@ def update_mutated_variable_lineages(
     bound: frozenset[str] | set[str] = frozenset(),
     entry: tuple[str, frozenset[str]] | None = None,
     through: set[str] | None = None,
+    followed: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     """Give every variable the control structure mutated a new lineage.
 
@@ -774,6 +779,14 @@ def update_mutated_variable_lineages(
     it, through the edges the statements recorded (`bump_derived_lineages`),
     as after a single statement. What the structure moved itself is not
     moved again.
+
+    The session hash of each name in *followed*, which the structure
+    changed only through another name, follows the change too: its value
+    now is the one a cell below starts from, not that cell's own prior
+    output (`StaleValueGuard`). Without it, ``n.append(5)`` below took
+    the loop's append to ``l`` for its own earlier run and rebuilt ``n``.
+    A name the structure's text changes keeps the hash it entered with,
+    which is how a re-run of the structure's own cell is told apart.
     """
     moved: set[str] = set()
     for var_name in mutated_vars:
@@ -823,6 +836,10 @@ def update_mutated_variable_lineages(
 
             statement_processor.tracking_state.lineage.record(var_name, new_lineage, value=val)
             moved.add(var_name)
+            if var_name in followed and var_name in statement_processor.tracking_state.current_session_hashes:
+                statement_processor.lineage_builder.note_content_hash(
+                    statement_processor.tracking_state, var_name, val, new_lineage
+                )
 
             logger.debug("[CONTROL] Updated lineage for mutated var '%s': %s...", var_name, new_lineage[:20])
 
