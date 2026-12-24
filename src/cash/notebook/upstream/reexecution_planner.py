@@ -1204,6 +1204,11 @@ class ReexecutionPlanner:
                 # ``box.it = iter(...)`` sets a stream afresh on what it
                 # stores on, as ``it = iter(...)`` binds one.
                 made = (outputs - inputs) | {name for name in outputs & inputs if _sets_on(entry.stmt_code, name)}
+                # Nor does a statement only taken to change a name
+                # (``memo_list(9).append(4)``, `TraceEntry.taken_as_changed`)
+                # make it afresh: ``push(l2, 5)`` below it, run again,
+                # appended its 5 a second time.
+                made -= entry.taken_as_changed
             for name in sorted(made):
                 live = name in user_ns
                 # Known to move now: a live stream or memo, or a memo the
