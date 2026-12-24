@@ -511,7 +511,7 @@ statements that read it, and cash answers as a plain kernel would, with what
 they read when they ran, not as a top-to-bottom run would. **Fix:** run the
 notebook, or the cells from the edited one down.
 
-<!-- claim: cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @98d792b6 -->
+<!-- claim: cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @3ee0f5f8 -->
 The same holds when a cell you run on its own changes in place a value a
 statement reading an environment variable made (`x = [mode()]`, then `x.append(5)` below
 `os.environ["MODE"] = "b"`). cash would normally rebuild the value as the

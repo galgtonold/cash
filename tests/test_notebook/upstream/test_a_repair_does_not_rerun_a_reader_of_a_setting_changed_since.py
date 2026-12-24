@@ -1,5 +1,5 @@
 """A repair does not re-run a statement that reads an environment variable
-a statement of the notebook has changed since it ran.
+a statement below it has changed since it ran.
 
 ``os.environ['M'] = '9'`` with ``def mode(): return
 int(os.environ['M'])``, ``i = mode() + 1``, ``def push(items, x)`` (it
@@ -66,14 +66,13 @@ def test_without_the_setting_below_the_reader_is_run_again(cash_magics, mock_she
     assert mock_shell.user_ns["x"] == [9, 5]
 
 
-def test_a_setting_run_after_the_reader_out_of_order_keeps_it_too(cash_magics, mock_shell):
-    """Set by a cell above the reader that ran after it: a run in the order
-    the cells ran keeps what the reader read, as a plain kernel does
-    (*A setting on your module or the environment, run out of order*)."""
+def test_a_setting_made_above_the_reader_lets_it_run_again(cash_magics, mock_shell):
+    """Set by a cell above the reader that ran after it (as an edited
+    setting run again does): the value a re-run reads is the one a run from
+    the top reads there, so the repair runs and rebuilds ``x`` with it."""
     cells = [SETUP, SET_BELOW, "x = [mode()]", PUSH, "x.append(5)"]
     for at in (0, 2, 1, 3, 4):
         run_cash_cell(cash_magics, cells[at], cells=cells)
     assert mock_shell.user_ns["x"] == [9, 5]
-    with pytest.raises(UpstreamRepairGap, match=VAR):
-        run_cash_cell(cash_magics, cells[-1], cells=cells)
-    assert mock_shell.user_ns["x"] == [9, 5]
+    run_cash_cell(cash_magics, cells[-1], cells=cells)
+    assert mock_shell.user_ns["x"] == [1, 5]

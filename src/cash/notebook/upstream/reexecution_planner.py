@@ -494,8 +494,8 @@ class ReexecutionPlanner:
         self, stmts_to_run_indices: list[int], simulation_trace: list
     ) -> UpstreamRepairGap | None:
         """The gap, when the plan re-runs a statement that reads an
-        environment variable a statement of the notebook changed since it
-        ran (`recorded_reads.changed_since_read`).
+        environment variable a statement of the notebook below it changed
+        since it ran (`recorded_reads.changed_since_read`).
 
         The simulation keys such a statement with what it read when it ran
         (`recorded_reads.choose`), as a run from the top reads it above a
@@ -506,7 +506,10 @@ class ReexecutionPlanner:
         ``i`` to a function changing its argument; run alone again, that
         cell's check re-ran ``i = mode() + 1`` and the cell got ``i == 2``
         where every plain run has 10. Refused only on evidence: the value
-        read now is the one a statement of the notebook left.
+        read now is the one a statement of the notebook left, and no
+        statement above the re-run one makes it: one there (a setting edited
+        and run again) is what a run from the top reads, and the re-run
+        follows it.
         """
         record = self.tracking_state.reads
         if record is None or not record.read_by_code or not stmts_to_run_indices:
@@ -524,21 +527,25 @@ class ReexecutionPlanner:
                 continue
             label, write = changed
             made = strip_markers(write.code).strip()
+            if any(strip_markers(simulation_trace[k].stmt_code).strip() == made for k in range(i)):
+                # A statement above it makes the value (a setting edited and
+                # run again): a run from the top reads it there too.
+                continue
             setter = next(
                 (
                     simulation_trace[k]
-                    for k in range(len(simulation_trace) - 1, -1, -1)
+                    for k in range(i + 1, len(simulation_trace))
                     if strip_markers(simulation_trace[k].stmt_code).strip() == made
                 ),
                 None,
             )
             what = label.split(":", 1)[-1]
-            logger.debug("[UPSTREAM] Plan re-runs [%s], which reads %r as set since it ran", i, what)
+            logger.debug("[UPSTREAM] Plan re-runs [%s], which reads %r as a statement below set it", i, what)
             return UpstreamRepairGap(
                 f"Cash would re-run {entry.stmt_code.splitlines()[0][:60]!r}, which reads {what!r} "
-                "as another statement set it since it ran",
+                "as a statement below it set it",
                 stmt_code=entry.stmt_code,
-                error_text=f"it would read {what!r} as another statement set it since it ran, not as it read it then",
+                error_text=f"it would read {what!r} as a statement below it set it, not as a run from the top has it there",
                 producer=write.code,
                 cell_no=setter.cell + 1 if setter is not None and setter.cell >= 0 else None,
                 planned=True,
