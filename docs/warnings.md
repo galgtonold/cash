@@ -2506,7 +2506,7 @@ cell, that cell is never cached.
 
 <span class="md-tag cash-warning-path">notebook</span> <span class="md-tag cash-warning-class">CashWarning</span>
 
-<!-- claim: cash/notebook/statement/processor.py:StatementProcessor._warn_callable_unread @647d181d, cash/analysis/mutation_effects.py:statement_effects @6f205115 -->
+<!-- claim: cash/notebook/statement/processor.py:StatementProcessor._warn_callable_unread @647d181d, cash/analysis/mutation_effects.py:statement_effects @bcb998ba -->
 **What happened.** The statement calls or hands over a function whose
 source cash cannot read (one made by `exec`, or a lambda from a library),
 or one it can tell only by running code: what a call of yours returns
@@ -3047,7 +3047,7 @@ purpose and no cell reads it any more.
 
 <span class="md-tag cash-warning-path">notebook</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/notebook/upstream/replay.py:StatementReplay._failure @e96a67b5, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._unclosed_read @ea5b2914, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._overwritten_read @9c2c1ae1, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reopen_drawn_inputs @9261f967, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._failing_import_left_out @8ffec13c, cash/notebook/upstream/checker.py:UpstreamChecker._put_back @38708141, cash/notebook/ipython/upstream_phase.py:UpstreamResolution._step_aside @6a859690, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._writes_what_was_defined_again @11388d44, cash/notebook/upstream/replay.py:StatementReplay._defined_again_gap @e35826e2, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @3ee0f5f8, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._calls_on_a_global_changed_below @23a325d3 -->
+<!-- claim: cash/notebook/upstream/replay.py:StatementReplay._failure @e96a67b5, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._unclosed_read @ea5b2914, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._overwritten_read @febd2a4c, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reopen_drawn_inputs @9261f967, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._failing_import_left_out @8ffec13c, cash/notebook/upstream/checker.py:UpstreamChecker._put_back @38708141, cash/notebook/ipython/upstream_phase.py:UpstreamResolution._step_aside @6a859690, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._writes_what_was_defined_again @11388d44, cash/notebook/upstream/replay.py:StatementReplay._defined_again_gap @e35826e2, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @3ee0f5f8, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._calls_on_a_global_changed_below @23a325d3 -->
 **What happened.** To give the cell what a run from the top gives, cash re-ran
 statements above it, and one of them failed because cash did not re-run first
 a statement above it that sets what it reads, or because it pickled a value

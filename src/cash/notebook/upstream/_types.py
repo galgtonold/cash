@@ -239,6 +239,12 @@ class TraceEntry:
     structure's input lineages are compared with its recorded outcome as
     they are, so the streams ride here. Read by ``RngRewind`` only."""
 
+    taken_as_changed: frozenset[str] = frozenset()
+    """Those of *outputs* the statement is only taken to change, by a write
+    into an object no name in its text roots (NOTEBOOK-UNSEEN-WRITES,
+    ``make(7).append(i)``). Run again, it changes them in place at most:
+    it never makes one afresh."""
+
 
 class IncrementalStartResult(NamedTuple):
     """Where the forward simulation starts: the first cell it must redo."""

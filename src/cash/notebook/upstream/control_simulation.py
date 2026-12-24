@@ -239,7 +239,7 @@ class ControlSimulation:
 
         # The edges a run with these inputs linked: one of the same text
         # elsewhere may have linked others.
-        outputs, lookup_time, files_stale, files = self.statements.apply(
+        outputs, lookup_time, files_stale, files, _taken = self.statements.apply(
             stmt_code,
             virtual_lineage,
             sim.virtual_modules,

@@ -1599,8 +1599,12 @@ class StatementEffects:
     unreadable_callables: tuple[str, ...] = ()
     #: How the statement writes into an object no name in its text roots
     #: (`unrooted_write`), when it does: it runs uncached, its outputs are
-    #: every variable, and it is warned about.
+    #: every variable a write can change, and it is warned about.
     unrooted: str | None = None
+    #: The outputs it has only because of that write: the variables taken
+    #: as changed (`variables_a_write_can_change`). A re-run changes them in
+    #: place at most; it never makes them afresh.
+    taken_as_changed: frozenset[str] = frozenset()
 
 
 def is_module_name(name: str, namespace: Mapping[str, Any], virtual_modules: Iterable[str] = ()) -> bool:
@@ -1771,10 +1775,13 @@ def statement_effects(
         unrooted = write_into_a_return(
             tree, lambda name: _LoopNames(lambda _n: False, namespace, resolve_source).user_source(name) is not None
         )
+    taken_as_changed: frozenset[str] = frozenset()
     if unrooted is not None:
         # ``globals()[name][7].x = -3``: which variable it changes is not
-        # known before it runs, so each is taken as changed.
-        outputs = set(outputs) | every_variable(namespace)
+        # known before it runs, so each one a write into an object can
+        # change is taken as changed.
+        taken_as_changed = variables_a_write_can_change(namespace) - set(outputs)
+        outputs = set(outputs) | taken_as_changed
         unreadable = (*unreadable, unrooted)
     return StatementEffects(
         frozenset(inputs),
@@ -1784,6 +1791,7 @@ def statement_effects(
         unreadable,
         unreadable_callables=callables,
         unrooted=unrooted,
+        taken_as_changed=taken_as_changed,
     )
 
 
@@ -1795,6 +1803,26 @@ def every_variable(namespace: Mapping[str, Any]) -> frozenset[str]:
         for name, value in list(namespace.items())
         if not name.startswith("_") and not _ipythons_own(name, value) and not instance_of(value, types.ModuleType)
     )
+
+
+def variables_a_write_can_change(namespace: Mapping[str, Any]) -> frozenset[str]:
+    """`every_variable` but those whose value no write into an object can
+    change: an ``int``, a ``str``, ``None`` and the like.
+
+    ``make(7).append(i)`` writes into what ``make(7)`` returns, which may be
+    an object a variable holds, but never the ``1`` in ``i``. Taken as
+    changed, ``i`` moved on, and re-running the cell, which reads ``i``
+    before that statement, took it for changed by a statement below and ran
+    ``i = keep(7)`` above again: what ``keep`` records, it recorded twice.
+    """
+    return frozenset(
+        name for name in every_variable(namespace) if type(namespace.get(name)) not in _UNCHANGEABLE_IN_PLACE
+    )
+
+
+#: The exact types of the values no write into an object changes. A subclass
+#: may carry attributes, and a tuple or frozenset may hold a list.
+_UNCHANGEABLE_IN_PLACE = frozenset({int, float, complex, str, bytes, bool, type(None), range})
 
 
 def _effects_past_the_budget(
