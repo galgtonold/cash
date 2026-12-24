@@ -146,6 +146,7 @@ class NotebookSimulator:
             unsaved_edits=self.unsaved_edits,
             callables=self.callables,
             probe=self.probe,
+            in_notebook=self.statements.in_notebook,
         )
         #: Inputs stale in memory though their lineage matches.
         self.stale_values = StaleValueGuard(shell, tracking_state, self.unsaved_edits, compute_hash_fn)
