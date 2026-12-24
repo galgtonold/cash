@@ -292,7 +292,7 @@ class StaleValueGuard:
                         # ``box.add(0)`` took its first run for a re-run of
                         # the first, rebuilt ``box`` with a new list, and an
                         # alias ``l = box.items`` missed the change.
-                        from_above = virtual_lineage is not None and live_lineage == virtual_lineage.get(var_name)
+                        from_above = self._tag_from_above(var_name, live_value, live_lineage, virtual_lineage)
                         if not from_above and not self._kept_for_partner_below(var_name, live_value):
                             broken_vars.add(var_name)
                     else:
@@ -391,6 +391,29 @@ class StaleValueGuard:
                     base_input[:8],
                 )
                 broken_vars.add(var_name)
+
+    def _tag_from_above(
+        self, var_name: str, live_value: Any, live_lineage: str, virtual_lineage: dict[str, str] | None
+    ) -> bool:
+        """Whether *live_value*'s tag, *live_lineage*, is the one the cells
+        above leave it with: *var_name*'s lineage there, or that of another
+        name bound to this very object. The tag is the object's, keyed by
+        identity, so the last name moved on while holding it wrote it:
+        ``b2 = box`` above, and the change ``box.add(0)`` made moved ``b2``
+        after ``box``. Read as ``box``'s alone, a first run of a second
+        ``box.add(0)`` passed for a re-run of the first, ``box`` was rebuilt
+        with a new list, and ``l = b2.items`` missed the change. A re-run
+        has moved every name holding the object past what the cells above
+        leave it with."""
+        if virtual_lineage is None:
+            return False
+        if live_lineage == virtual_lineage.get(var_name):
+            return True
+        user_ns = self.shell.user_ns
+        for partner in shared_object_partners(self.tracking_state.derivation_edges, var_name):
+            if user_ns.get(partner) is live_value and virtual_lineage.get(partner) == live_lineage:
+                return True
+        return False
 
     def _held_by_a_partner(self, var_name: str, live_value: Any) -> bool:
         """Whether another variable holds *live_value* (``g = [t]``): a
