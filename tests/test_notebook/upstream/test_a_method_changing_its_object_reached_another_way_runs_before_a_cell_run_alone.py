@@ -30,6 +30,7 @@ from cash.analysis.mutation_effects import (
     captured_call_receivers,
     cell_bound_methods,
 )
+from cash.notebook.consumables import watched_call_receivers
 from tests._cell_driver import run_cash_cell
 from tests.conftest import ABOVE_PERSISTENCE_FLOOR_S
 
@@ -251,3 +252,15 @@ def test_a_method_of_an_item_called_with_its_value_kept_is_watched():
     assert captured_call_receivers(parse_cached("r = rs[0].up()"), namespace) == {"rs"}
     # A method of the list's own is known: not watched.
     assert captured_call_receivers(parse_cached("n = xs.count(1)"), namespace) == frozenset()
+
+
+def test_a_method_of_an_item_ipythons_history_holds_leaves_the_history_unwatched():
+    # ``Out`` is IPython's own dict (``_oh``): what its item's method changes
+    # is that item, never the history, which is no output of the notebook.
+    history = {2: _S()}
+    own = {2: _S()}
+    namespace = {"Out": history, "_oh": history, "mine": own}
+
+    assert watched_call_receivers(parse_cached("t = Out[2].up()"), namespace) == frozenset()
+    # A user's dict that is not IPython's history is watched as before.
+    assert watched_call_receivers(parse_cached("t = mine[2].up()"), namespace) == {"mine"}

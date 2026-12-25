@@ -59,6 +59,7 @@ from ..analysis.mutation_effects import captured_call_receivers
 from ..analysis.mutations import NON_CONSUMING_FUNCS, consumed_input_names
 from ..tracking.function_tracker import is_local_module
 from .read_handles import is_read_handle, reaches_read_handle
+from .shared_objects import history_names
 
 logger = logging.getLogger(__name__)
 
@@ -781,5 +782,10 @@ def watched_call_receivers(tree: ast.Module | None, user_ns: Mapping[str, Any]) 
     iterator or a file (`n = q.qsize()`, `line = fh.readline()`) is judged by
     `drawn_stream_inputs`, which tells a draw from an inspection. Watching
     it as well would fingerprint an object that cannot be pickled, count it
-    as changed, and re-run an inspection a hit serves correctly."""
-    return frozenset(name for name in captured_call_receivers(tree, user_ns) if not is_stream(user_ns.get(name)))
+    as changed, and re-run an inspection a hit serves correctly.
+
+    Nor IPython's history (`history_names`): ``t = Out[2].get_title()``
+    calls a method of what ``Out`` holds, which may change that, never
+    ``Out``, which cash neither keys, restores nor evicts."""
+    receivers = {name for name in captured_call_receivers(tree, user_ns) if not is_stream(user_ns.get(name))}
+    return frozenset(receivers - history_names(receivers, user_ns))
