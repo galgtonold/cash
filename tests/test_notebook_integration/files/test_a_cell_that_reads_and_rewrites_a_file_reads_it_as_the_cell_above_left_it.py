@@ -19,7 +19,7 @@ CELLS = [
 
 HELPER_CELLS = [
     "import cash\n%cash_on",
-    "i1 = 1\nl2 = [i1 * 2, i1 * 2]",
+    "i1 = 1\nl2 = [v * 2 for v in [r['v'] for r in [dict(r) for r in [{'v': i1}, {'v': i1}]]]]",
     "def save(items):\n    with open('out.txt', 'w') as fh:\n        fh.write('\\n'.join(map(str, items)))\nsave([5])",
     "i1 = len(open('out.txt').read())\nfor i in [1]:\n    l2.append(i * i1)\ni5 = save(l2)\nprint(l2)",
 ]

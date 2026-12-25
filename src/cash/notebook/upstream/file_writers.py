@@ -315,6 +315,10 @@ class FileWriterScheduler:
 
         A writer that is not scheduled but whose file is out of date anyway
         is added to *stale_exports* (see :meth:`find_stale_file_writer_indices`).
+
+        *cell_code* is the cell about to run: a file it reads and then writes
+        itself is put back as the cells above leave it
+        (:meth:`_writers_overwritten_below_a_reread`).
         """
         scheduled = set(stmts_to_run_indices)
         scheduled_outputs: set[str] = set()
@@ -361,8 +365,11 @@ class FileWriterScheduler:
             stale_exports=stale_exports,
         )
         writer_indices = self._writers_undone_by_reruns(simulation_trace, scheduled, writer_indices)
+        # The cell reads what the cells above leave only when the repair
+        # puts something back as they leave it: run again or restored.
+        rebuilt = bool(scheduled or restored_statements_info)
         writer_indices = self._writers_overwritten_below_a_reread(
-            simulation_trace, scheduled, writer_indices, cell_code=cell_code
+            simulation_trace, scheduled, writer_indices, cell_code=cell_code if rebuilt else None
         )
         # A writer already in the plan, as the producer of a name it also
         # changes (`with open(p, 'wb') as f: pickle.dump(payload, f)` when its
@@ -576,7 +583,8 @@ class FileWriterScheduler:
 
         The cell being run, *cell_code*, is such a read too, below every
         statement of the trace, when it reads a file it then writes itself
-        and the repair runs anything above it: ``l = [2]`` and a write of
+        and the repair runs or restores anything above it (the caller passes
+        it only then): ``l = [2]`` and a write of
         ``'5'``, then a cell ``i = len(open('o.txt').read())``,
         ``l.append(i)``, ``open('o.txt', 'w').write('abcde')``. Run again,
         the repair rebuilt ``l`` from the cell above, and the read got the
@@ -585,7 +593,7 @@ class FileWriterScheduler:
         as the cell runs them, an append too.
         """
         positions = self.writer_positions(simulation_trace)
-        cell_reads = self._cell_reads_of_its_own_writes(cell_code, simulation_trace) if scheduled else set()
+        cell_reads = self._cell_reads_of_its_own_writes(cell_code, simulation_trace)
         if len(positions) < (1 if cell_reads else 2):
             return list(writer_indices)
         chosen = set(writer_indices)

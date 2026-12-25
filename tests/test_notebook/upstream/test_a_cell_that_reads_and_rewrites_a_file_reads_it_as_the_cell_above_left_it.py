@@ -55,3 +55,20 @@ def test_a_cell_that_rebuilds_nothing_reads_the_file_as_it_is(cash_magics, capsy
     # As plain Python runs it again: the file the cell's last run wrote.
     assert _printed(capsys) == ["[5]"]
     assert (tmp_path / "o.txt").read_text(encoding="utf-8") == "abcde"
+
+
+def test_a_list_restored_from_the_cache_reads_the_file_as_the_cell_above_left_it(
+    cash_magics, cash_instance, capsys, tmp_path, monkeypatch
+):
+    # Every statement cached: the repair restores ``l`` instead of running
+    # the cell above again.
+    cash_instance.config.min_execution_time_to_cache_seconds = 0.0
+    monkeypatch.chdir(tmp_path)
+    for n in range(len(CELLS)):
+        _run(cash_magics, n)
+    assert _printed(capsys) == ["[2, 1]"]
+
+    _run(cash_magics, 1)
+
+    assert _printed(capsys) == ["[2, 1]"]
+    assert (tmp_path / "o.txt").read_text(encoding="utf-8") == "abcde"
