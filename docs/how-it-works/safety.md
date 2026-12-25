@@ -106,7 +106,7 @@ cache under the rules below. See
 
 #### Method calls
 
-<!-- claim: cash/analysis/mutation_effects.py:classify_receivers @3854a76b, cash/analysis/mutations.py:KNOWN_PURE_METHODS @abbc2ea0, cash/analysis/mutations.py:chain_is_pure @404cc05d, cash/analysis/mutations.py:_TopLevelCallCollector._bare_call @6775632d, cash/analysis/mutation_effects.py:captured_call_receivers @976a2a6a, cash/analysis/namespace_effects.py:call_arguments @fbcae3a2 -->
+<!-- claim: cash/analysis/mutation_effects.py:classify_receivers @3854a76b, cash/analysis/mutations.py:KNOWN_PURE_METHODS @abbc2ea0, cash/analysis/mutations.py:chain_is_pure @404cc05d, cash/analysis/mutations.py:_TopLevelCallCollector._bare_call @6775632d, cash/analysis/mutation_effects.py:captured_call_receivers @976a2a6a, cash/analysis/namespace_effects.py:call_arguments @81bdad6f -->
 A method call has no assignment target, so cash classifies its object:
 
 - **Not a change.** A call on a module (`np.mean(x)`, `time.sleep(1)`), a call
@@ -148,7 +148,10 @@ A method call has no assignment target, so cash classifies its object:
   a comprehension or a lambda hands to a library function
   (`[heapq.heappush(h, x) for x in xs]`: `h`), and a global that a function of
   your own, or a method of one of your classes, hands to one (`def push(x):
-  heapq.heappush(H, x)`: `H`). An object that
+  heapq.heappush(H, x)`: `H`). So is a variable whose attribute is read
+  through a getter of your own, a `property` or a `functools.cached_property`
+  (`s = {lazy.total}`: `lazy`), as reading it runs your code on the object,
+  and a `cached_property` stores its answer there. An object that
   cannot be fingerprinted, such as a database connection or one holding a
   lock, is taken as only read by a call whose result is kept (`rows =
   fetch(conn)`, `r = f([conn])`), or every statement over a connection would

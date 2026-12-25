@@ -33,8 +33,14 @@ SHAPES = {
     "polars": ("arr = np.arange(100_000.0)", "s = pl.DataFrame({'a': arr})", "arr[:10] = 1000.0"),
     "pandas-copy-false": ("arr = np.arange(100_000.0)", "s = pd.Series(arr, copy=False)", "arr[:10] = 1000.0"),
     "arrow": ("arr = np.arange(100_000.0)", "s = pa.table({'a': arr})", "arr[:10] = 1000.0"),
+    # Never served: a table served from the cache shares the cache's frozen
+    # memory, so pandas copies the column before the write and an array
+    # taken before it keeps the old values (NOTEBOOK-SERVED-VIEW,
+    # `test_a_served_table_written_below_warns_and_its_call_follows_the_array`).
+    # Run long enough to be stored (a loaded machine), the table came back
+    # so on the second Run All.
     "numpy-view-of-pandas": (
-        "p = pd.DataFrame({'a': np.arange(100_000.0)})",
+        "# @cash:no-cache\np = pd.DataFrame({'a': np.arange(100_000.0)})",
         "s = p['a'].to_numpy()",
         "p.loc[:9, 'a'] = 1000.0",
     ),
@@ -53,6 +59,31 @@ def test_the_same_call_below_the_write_sees_it(nb_runner, shape):
     for run in ("first", "second"):
         nb_runner.run_all()
         assert nb_runner.peek("r") == AFTER, f"{run} Run All"
+
+
+def test_a_served_table_written_below_warns_and_its_call_follows_the_array(nb_runner):
+    """The table slow enough to be stored, and served on the second Run
+    All: the write copies the column, as a write into any served table
+    does, so the array taken before it keeps the old values, which a plain
+    run would not. That is said (NOTEBOOK-SERVED-VIEW), and the call below
+    answers for the array as it now is, not for a stale one."""
+    nb_runner.create_notebook(
+        [
+            SETUP,
+            TOTAL,
+            "p = (time.sleep(0.3), pd.DataFrame({'a': np.arange(100_000.0)}))[1]",
+            "s = p['a'].to_numpy()",
+            "r = total(s)",
+            "p.loc[:9, 'a'] = 1000.0",
+            "# again, after the write\nr = total(s)",
+        ]
+    )
+    nb_runner.start_kernel()
+    nb_runner.run_all()
+    assert nb_runner.peek("r") == AFTER, "first Run All"
+    nb_runner.run_all()
+    assert "NOTEBOOK-SERVED-VIEW" in nb_runner.get_raw_output(6), nb_runner.get_raw_output(6)
+    assert nb_runner.peek("r") == nb_runner.peek("float(s.sum())")
 
 
 @pytest.mark.fresh_kernel
