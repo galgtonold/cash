@@ -1539,13 +1539,18 @@ class ReexecutionPlanner:
         outputs): re-run, *i* changes it again, so it needs the version it
         read, not the one it left. ``l = [keep(1)]`` with ``keep``
         appending to ``K``: rebuilt alone for the cell below, it appended
-        to the ``K`` its first run had left, and ``l`` held 2, not 1."""
+        to the ``K`` its first run had left, and ``l`` held 2, not 1.
+        Only while the kernel holds the global as *i* left it: then the
+        change is *i*'s own. ``it = g()`` lists the ``log`` its draws
+        append to, and a loop below drew; taken as ``it = g()``'s change,
+        ``log = []`` and the cell above ran again for the draws below it."""
         named = set(inputs)
         callee = self.callables.callee_globals(named, virtual_lineage, virtual_modules) & shadowed
         found = dict(input_hashes)
-        changes = set(simulation_trace[i].outputs or ())
+        left = simulation_trace[i].produced_lineages or {}
+        live = self.tracking_state.variable_lineage
         for v in sorted(callee - named):
-            if last_bound.get(v, -1) <= i and v not in changes:
+            if last_bound.get(v, -1) <= i and (left.get(v) is None or live.get(v) != left[v]):
                 continue
             p = latest_producer(simulation_trace, v, before=i)
             produced = (simulation_trace[p].produced_lineages or {}).get(v) if p is not None else None
