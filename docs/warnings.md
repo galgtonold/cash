@@ -577,6 +577,10 @@ that later call computes from the globals as they are then: the program
 prints the newer value where plain Python prints the older one.
 
 ```python
+import functools
+
+import cash
+
 BASE = 6
 
 @functools.lru_cache
