@@ -288,6 +288,7 @@ class FileWriterScheduler:
         relevant_read_paths: set[str] | None = None,
         relevant_read_paths_known: bool = True,
         stale_exports: list | None = None,
+        cell_code: str | None = None,
     ) -> tuple[list[int], list[dict]]:
         """Schedule upstream file-WRITING statements whose effect is stale.
 
@@ -314,6 +315,10 @@ class FileWriterScheduler:
 
         A writer that is not scheduled but whose file is out of date anyway
         is added to *stale_exports* (see :meth:`find_stale_file_writer_indices`).
+
+        *cell_code* is the cell about to run: a file it reads and then writes
+        itself is put back as the cells above leave it
+        (:meth:`_writers_overwritten_below_a_reread`).
         """
         scheduled = set(stmts_to_run_indices)
         scheduled_outputs: set[str] = set()
@@ -360,7 +365,12 @@ class FileWriterScheduler:
             stale_exports=stale_exports,
         )
         writer_indices = self._writers_undone_by_reruns(simulation_trace, scheduled, writer_indices)
-        writer_indices = self._writers_overwritten_below_a_reread(simulation_trace, scheduled, writer_indices)
+        # The cell reads what the cells above leave only when the repair
+        # puts something back as they leave it: run again or restored.
+        rebuilt = bool(scheduled or restored_statements_info)
+        writer_indices = self._writers_overwritten_below_a_reread(
+            simulation_trace, scheduled, writer_indices, cell_code=cell_code if rebuilt else None
+        )
         # A writer already in the plan, as the producer of a name it also
         # changes (`with open(p, 'wb') as f: pickle.dump(payload, f)` when its
         # watch counts `payload`), writes as much as one scheduled here: what
@@ -556,7 +566,7 @@ class FileWriterScheduler:
         return sorted(chosen)
 
     def _writers_overwritten_below_a_reread(
-        self, simulation_trace: list, scheduled: set[int], writer_indices
+        self, simulation_trace: list, scheduled: set[int], writer_indices, cell_code: str | None = None
     ) -> list[int]:
         """*writer_indices* and the writers whose file a statement this repair
         re-runs reads after a statement below it wrote the file again.
@@ -570,9 +580,21 @@ class FileWriterScheduler:
         follow (:meth:`_writers_undone_by_reruns`). Only a write that can be
         repeated, only when the file is not already as it left it, and not
         when a write below appends, which is never re-fired.
+
+        The cell being run, *cell_code*, is such a read too, below every
+        statement of the trace, when it reads a file it then writes itself
+        and the repair runs or restores anything above it (the caller passes
+        it only then): ``l = [2]`` and a write of
+        ``'5'``, then a cell ``i = len(open('o.txt').read())``,
+        ``l.append(i)``, ``open('o.txt', 'w').write('abcde')``. Run again,
+        the repair rebuilt ``l`` from the cell above, and the read got the
+        length of what the cell's own last run wrote: ``[2, 5]``, where the
+        cells from the top give ``[2, 1]``. Its own writes follow the read
+        as the cell runs them, an append too.
         """
         positions = self.writer_positions(simulation_trace)
-        if len(positions) < 2:
+        cell_reads = self._cell_reads_of_its_own_writes(cell_code, simulation_trace)
+        if len(positions) < (1 if cell_reads else 2):
             return list(writer_indices)
         chosen = set(writer_indices)
         namespace = {**self._path_bindings(simulation_trace), **(self._user_ns() or {})}
@@ -618,21 +640,10 @@ class FileWriterScheduler:
             above = [w for w in positions if w < r and forms_of(w) & read_forms]
             if not above or above[-1] in chosen or above[-1] in scheduled:
                 continue
-            w = above[-1]
+            w = self._last_rewindable_writer(simulation_trace, positions, read_forms, r, forms_of)
+            if w is None:
+                continue
             code = simulation_trace[w].stmt_code
-            inputs = self._writer_inputs(simulation_trace[w].inputs, simulation_trace, code)
-            user_ns = self._user_ns()
-            if (
-                statement_write_repeatability(code) == REPEATABILITY_ACCUMULATING
-                or self._rewrites_what_it_read(code, inputs, simulation_trace)
-                or (user_ns and any(is_write_stream(user_ns.get(v)) for v in inputs))
-            ):
-                continue
-            runtime_lineage = self.tracking_state.variable_lineage
-            if self._writer_output_already_fresh(
-                code, inputs, None, runtime_lineage, simulation_trace=simulation_trace, index=w
-            ):
-                continue
             chosen.add(w)
             logger.debug(
                 "[UPSTREAM] Scheduling writer [%s] whose file a write below re-run read [%s] overwrote: %s",
@@ -640,7 +651,68 @@ class FileWriterScheduler:
                 r,
                 code[:60],
             )
+        if cell_reads:
+            w = self._last_rewindable_writer(simulation_trace, positions, cell_reads, len(simulation_trace), forms_of)
+            if w is not None and w not in chosen and w not in scheduled:
+                chosen.add(w)
+                logger.debug(
+                    "[UPSTREAM] Scheduling writer [%s] whose file the cell run reads after its own last write: %s",
+                    w,
+                    simulation_trace[w].stmt_code[:60],
+                )
         return sorted(chosen)
+
+    def _last_rewindable_writer(self, simulation_trace: list, positions, read_forms: set[str], r: int, forms_of):
+        """The last writer above *r* of a file in *read_forms*, when running
+        it again puts the file back as it left it, else ``None``: not an
+        append, not a write of what was read from the same file, not one
+        through a held handle, and not one whose file is still as it left it."""
+        above = [w for w in positions if w < r and forms_of(w) & read_forms]
+        if not above:
+            return None
+        w = above[-1]
+        code = simulation_trace[w].stmt_code
+        inputs = self._writer_inputs(simulation_trace[w].inputs, simulation_trace, code)
+        user_ns = self._user_ns()
+        if (
+            statement_write_repeatability(code) == REPEATABILITY_ACCUMULATING
+            or self._rewrites_what_it_read(code, inputs, simulation_trace)
+            or (user_ns and any(is_write_stream(user_ns.get(v)) for v in inputs))
+        ):
+            return None
+        if self._writer_output_already_fresh(
+            code, inputs, None, self.tracking_state.variable_lineage, simulation_trace=simulation_trace, index=w
+        ):
+            return None
+        return w
+
+    def _cell_reads_of_its_own_writes(self, cell_code: str | None, simulation_trace: list) -> set[str]:
+        """Comparable forms of the files *cell_code* reads in a statement at
+        or above one of its own that writes them: what its last run left
+        there is what it reads when run again. Empty when unknown."""
+        if not cell_code or not self._is_file_writer(cell_code, simulation_trace):
+            return set()
+        tree = parse_cached(textwrap.dedent(cell_code))
+        if tree is None:
+            return set()
+        text = textwrap.dedent(cell_code)
+        namespace = {**self._path_bindings(simulation_trace), **(self._user_ns() or {})}
+        read_so_far: set[str] = set()
+        found: set[str] = set()
+        for node in tree.body:
+            code = ast.get_source_segment(text, node)
+            if not code:
+                continue
+            try:
+                reads = statement_read_paths(code, namespace=namespace)
+            except (SyntaxError, ValueError, TypeError):
+                reads = None
+            read_so_far |= {f for p in reads or () for f in self._normalize_path_forms(p)}
+            if not read_so_far or not self._is_file_writer(code, simulation_trace):
+                continue
+            written = self._writer_paths(code, simulation_trace) or ()
+            found |= read_so_far & {f for p in written for f in self._normalize_path_forms(p)}
+        return found
 
     def _whole_cell_writers(self, simulation_trace: list, writer_indices, scheduled) -> list[int]:
         """*writer_indices* plus every other file writer in the same cells.

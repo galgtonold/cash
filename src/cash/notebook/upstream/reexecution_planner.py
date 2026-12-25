@@ -302,6 +302,7 @@ class ReexecutionPlanner:
             relevant_read_paths=relevant_read_paths,
             relevant_read_paths_known=relevant_read_paths_known,
             stale_exports=stale_exports,
+            cell_code=next(iter(check.own_texts), None),
         )
 
         stmts_to_run_indices, restored_statements_info = self._complete_stateful_carrier_history(
