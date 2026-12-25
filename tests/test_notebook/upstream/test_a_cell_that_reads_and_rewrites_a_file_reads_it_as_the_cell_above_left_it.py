@@ -40,7 +40,7 @@ def test_the_cell_run_again_reads_the_file_the_cell_above_left(cash_magics, caps
     assert _printed(capsys) == ["[2, 1]"]
     assert cash_magics.shell.user_ns["l"] == [2, 1]
     # The cell's own write runs again after the read, as from the top.
-    assert (tmp_path / "o.txt").read_text() == "abcde"
+    assert (tmp_path / "o.txt").read_text(encoding="utf-8") == "abcde"
 
 
 def test_a_cell_that_rebuilds_nothing_reads_the_file_as_it_is(cash_magics, capsys, tmp_path, monkeypatch):
@@ -54,4 +54,4 @@ def test_a_cell_that_rebuilds_nothing_reads_the_file_as_it_is(cash_magics, capsy
 
     # As plain Python runs it again: the file the cell's last run wrote.
     assert _printed(capsys) == ["[5]"]
-    assert (tmp_path / "o.txt").read_text() == "abcde"
+    assert (tmp_path / "o.txt").read_text(encoding="utf-8") == "abcde"
