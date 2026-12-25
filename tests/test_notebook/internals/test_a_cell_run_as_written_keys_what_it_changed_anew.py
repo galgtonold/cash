@@ -24,6 +24,7 @@ import pytest
 
 from cash.exceptions import CashCacheIneffectiveWarning
 from cash.lineage_tag import own_tag
+from cash.notebook.upstream.cache_restore import CacheRestorer
 from cash.notebook.upstream.mismatch_classifier import MismatchClassifier
 from cash.notebook.upstream.reexecution_planner import ReexecutionPlanner
 from tests.conftest import ABOVE_PERSISTENCE_FLOOR_S
@@ -69,6 +70,19 @@ def _scan_without_y(self, sim, result, **kwargs):
     return [i for i in run if sim.trace[i].stmt_code != "Y = [7]"], restored, cost
 
 
+_restore = CacheRestorer.try_virtual_restore
+
+
+def _restore_but_y(self, stmt_code, *args, **kwargs):
+    """``Y = [7]`` is never served either: on a loaded machine it took
+    longer than the store floor, was stored, and the scan restored it, so
+    there was no gap and cash ran the cell itself (``lst`` then had its
+    lineage moved on, rightly, where the as-written run forgets it)."""
+    if stmt_code == "Y = [7]":
+        return set(), 0.0, 0.0
+    return _restore(self, stmt_code, *args, **kwargs)
+
+
 @pytest.fixture
 def shell(cash_magics, mock_shell):
     """The notebook shell under ``%cash_on``. A cell goes through the
@@ -93,6 +107,7 @@ def _run(shell, cell: str, cells: list[str]) -> None:
 def _run_the_gap(shell) -> list:
     with (
         patch.object(MismatchClassifier, "backward_scan_pass", _scan_without_y),
+        patch.object(CacheRestorer, "try_virtual_restore", _restore_but_y),
         patch.object(ReexecutionPlanner, "_complete_shadowed_var_producers", lambda self, indices, *a, **k: indices),
         warnings.catch_warnings(record=True) as caught,
     ):
@@ -113,10 +128,14 @@ def test_a_cached_method_called_after_a_change_in_the_cell_sees_it(shell):
     assert {name: ns[name] for name in NAMES} == _plain(EDITED)
 
 
-def test_what_the_cell_did_not_change_keeps_its_lineage(shell, statement_processor):
+@pytest.mark.parametrize("stored", [False, True], ids=["as-timed", "every-statement-stored"])
+def test_what_the_cell_did_not_change_keeps_its_lineage(shell, statement_processor, cash_instance, monkeypatch, stored):
     """Control: a value the cell run as written only read keeps its lineage
     and its tag, so the statements below reading it are still served; the
-    one it changed in place loses both, and is keyed by what it holds."""
+    one it changed in place loses both, and is keyed by what it holds.
+    Every statement stored: as on a loaded machine, ``Y = [7]`` among them."""
+    if stored:
+        monkeypatch.setattr(cash_instance.config, "min_execution_time_to_cache_seconds", 0.0)
     for cell in CELLS:
         _run(shell, cell, CELLS)
     lineage = statement_processor.tracking_state.variable_lineage
@@ -125,6 +144,7 @@ def test_what_the_cell_did_not_change_keeps_its_lineage(shell, statement_process
     reader = "again = m.total(2)\nlst.append(5)\nZ = (X, Y)"
     with (
         patch.object(MismatchClassifier, "backward_scan_pass", _scan_without_y),
+        patch.object(CacheRestorer, "try_virtual_restore", _restore_but_y),
         patch.object(ReexecutionPlanner, "_complete_shadowed_var_producers", lambda self, indices, *a, **k: indices),
         warnings.catch_warnings(record=True),
     ):

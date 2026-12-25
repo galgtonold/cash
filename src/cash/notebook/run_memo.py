@@ -157,11 +157,20 @@ def note_fresh_snapshot(snap: Mapping[str, Any], at: float | None = None) -> Non
         kept.append((snap, run["since"] if at is None else at))
     watch = run.get("watch")
     if watch is not None:
-        _note_covered(watch, snap)
+        _note_covered(watch, snap, run)
 
 
-def _note_covered(watch: Any, snap: Mapping[str, Any]) -> None:
+def _note_covered(watch: Any, snap: Mapping[str, Any], run: dict | None = None) -> None:
     covered = _COVERED_SNAPSHOTS
+    # The watch already would not vouch for this snapshot in this run
+    # (most of its files loose: a second hard link each), as `_held_of`
+    # found going over every path. Each stored statement below the read
+    # keeps a snapshot of its own of the files it inherited, so once all
+    # of them were slow enough to be stored (a loaded machine) the same
+    # refusal was reached again for each, twice a cell.
+    refused = run.setdefault("uncovered", []) if run is not None else None
+    if refused and any(known is snap or (len(known) == len(snap) and known == snap) for known in refused):
+        return
     # Found fresh again, with no folder of it reporting a change: the cover
     # is the one kept. Its loose files (a second hard link each) were what
     # the check just looked at; covering it again went through every path
@@ -170,6 +179,8 @@ def _note_covered(watch: Any, snap: Mapping[str, Any]) -> None:
         return
     held = _held_of(watch, snap)
     if held is None:
+        if refused is not None and len(refused) < _FRESH_SNAPSHOTS_KEPT:
+            refused.append(snap)
         return
     try:
         cwd = os.getcwd()

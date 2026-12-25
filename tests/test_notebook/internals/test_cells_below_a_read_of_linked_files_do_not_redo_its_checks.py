@@ -123,7 +123,14 @@ def _ns(magics) -> dict:
     return {name: magics.shell.user_ns[name] for name in ("rows", "a", "b", "c", "d")}
 
 
-def test_the_cells_below_redo_no_check_per_statement(cash_magics, photos, work):
+@pytest.mark.parametrize("stored", [False, True], ids=["as-timed", "every-statement-stored"])
+def test_the_cells_below_redo_no_check_per_statement(cash_magics, cash_instance, photos, work, monkeypatch, stored):
+    """With every statement stored, as on a loaded machine where each one
+    takes longer than the store floor, each stored entry below the read
+    keeps a snapshot of its own of the photos: the watch's refusal of it
+    was reached again for each, twice a cell."""
+    if stored:
+        monkeypatch.setattr(cash_instance.config, "min_execution_time_to_cache_seconds", 0.0)
     assert file_watch.watcher() is not None, "no folder watch: the counts below would prove nothing"
     for cell in CELLS[:3]:
         _run(cash_magics, cell)
