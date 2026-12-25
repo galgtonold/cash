@@ -368,6 +368,9 @@ class StatementReplay:
                     logger.debug("[UPSTREAM] Callback result for '%s...': %s", stmt_code[:20], result)
                     if result:
                         result["is_upstream"] = True  # Mark as upstream so badge categorizes correctly
+                        # The statement it re-ran, as the plan has it, as a
+                        # loop's passes carry theirs (`ran_statements`).
+                        result.setdefault("upstream_statement", stmt_code)
                         executed_metrics.append(result)
                         # The processor reports statement failures via the
                         # 'error' field instead of raising - surface those

@@ -282,6 +282,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "CACHE-HIT-COPIES-HELD",  # hits keep copying the result because other
         # code holds earlier ones; frozen=True would hand back one object
         "CACHE-IF-RAISED",  # the cache_if predicate raised
+        "CACHE-MEMO-UNFILLED",  # a hit skipped the body, so a functools memo
+        # it calls was not filled, and a later call of the memo computes afresh
         "CACHE-LOOP-GROWTH",  # a loop is persisting every state of a growing
         # object, costing the sum of every snapshot
         "CACHE-NONDETERMINISTIC",  # a key computed again gave a different
@@ -428,6 +430,11 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # file and nothing sends unsaved edits; shown once per session
         "NOTEBOOK-NOT-FOUND",  # no notebook cells to read; cells above the one
         # run are not re-checked, statements still cache on their own inputs
+        "NOTEBOOK-REPAIR-MODULE",  # a statement above the cell, re-run to
+        # bring it up to date, changed a module, which keeps the change for a
+        # later Run All
+        "NOTEBOOK-SETTING-ABOVE",  # a statement the cell builds on read a
+        # setting a statement above it changed after it ran
         "NOTEBOOK-REPAIR-GAP",  # a statement above the cell, re-run to bring
         # it up to date, failed for a statement cash left out; the cell runs
         # as written, uncached

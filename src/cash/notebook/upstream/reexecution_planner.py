@@ -630,7 +630,9 @@ class ReexecutionPlanner:
         for i in stmts_to_run_indices:
             entry = simulation_trace[i]
             recorded = record.read_by_code.get(entry.stmt_code)
-            if recorded is None:
+            if recorded is None or not recorded.env:
+                # Module data alone: `changed_since_read` weighs the
+                # environment only, so nothing is read again for it.
                 continue
             changed = changed_since_read(
                 recorded, read_parts(entry.stmt_code, user_ns), record.writes, self._in_notebook

@@ -121,8 +121,10 @@ class ReadRecord:
     #: which the simulation reads in place of its own (``compute_cache_key``).
     callees_by_code: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: A statement's text -> what it read when the runtime last keyed it, for
-    #: one that reads the environment: the upstream check re-runs a statement
-    #: only where it would read what it read then (`changed_since_read`).
+    #: one that reads the environment or a module's data: the upstream check
+    #: re-runs a statement only where it would read what it read then
+    #: (`changed_since_read`), and warns of one a statement above it changed
+    #: since (`repair_notices.settings_changed_above`).
     read_by_code: dict[str, ReadParts] = field(default_factory=dict)
     #: ``(kind, label)`` of every value a record holds: what :func:`snapshot` watches.
     watched: set[tuple[str, str]] = field(default_factory=set)

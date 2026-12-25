@@ -2178,6 +2178,8 @@ class CallRunner:
                     self._callee_at(spec),
                 )
             self._replay_argument_rng(func_name, args, kwargs, call.metadata)
+            # The body did not run: a functools memo it calls stays unfilled.
+            self._files.warn_memos_left_unfilled(func_name)
             self._calls.note_effectiveness(
                 func_name,
                 call.cash_overhead,

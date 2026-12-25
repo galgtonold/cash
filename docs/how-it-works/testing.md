@@ -15,13 +15,13 @@ yourself. Figures on this page are derived from the repository by
 
 ## The suites
 
-**<!-- docnum:tests_total -->~34,350<!-- /docnum --> tests** in
-<!-- docnum:test_files -->~3,220<!-- /docnum --> files:
+**<!-- docnum:tests_total -->~34,400<!-- /docnum --> tests** in
+<!-- docnum:test_files -->~3,230<!-- /docnum --> files:
 
 | Suite | Size | What it covers |
 |---|---|---|
 | Unit | <!-- docnum:tests_unit -->~28,000<!-- /docnum --> | keys, lineage, hashing, backends, the decorator, the notebook engine with a real IPython shell |
-| Notebook integration | <!-- docnum:tests_integration -->~5,680<!-- /docnum --> | real kernels running real notebooks, one folder per feature |
+| Notebook integration | <!-- docnum:tests_integration -->~5,690<!-- /docnum --> | real kernels running real notebooks, one folder per feature |
 | Docs | <!-- docnum:tests_docs -->~670<!-- /docnum --> | the documentation's examples and claims ([below](#the-docs-are-tested-too)) |
 
 ## What runs where

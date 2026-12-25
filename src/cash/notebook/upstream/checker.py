@@ -36,6 +36,12 @@ from ..unnamed_reads import cell_reads_names_unseen
 from .changed_below import warn_changed_below
 from .notebook_vetting import NotebookVetter
 from .reexecution_planner import redraw_check, with_conditional_draws
+from .repair_notices import (
+    ran_statements,
+    settings_changed_above,
+    warn_repair_changed_modules,
+    warn_setting_changed_above,
+)
 from .replay import StatementReplay, UpstreamRepairGap, statement_cells
 from .rng_rewind import RngRewind
 from .simulator import NotebookSimulator
@@ -171,6 +177,10 @@ class UpstreamChecker:
         self.last_found_cell: tuple[str, int] | None = None
         #: Whether the cell being checked does not come right after the one checked before it.
         self._reran = False
+        #: ``(reader, setting, writer, cell, re-run)`` already reported as
+        #: NOTEBOOK-SETTING-ABOVE for that cell: said once, not at
+        #: every run of it, until the reader reads the setting anew.
+        self._settings_warned: set[tuple[str, str, str, int, bool]] = set()
         #: What a statement's text last took to run, or None (set by the
         #: magics, as the statement processor's): the cell's analysis budget.
         self.expected_run_time: Callable[[str], float | None] = lambda code: None
@@ -1053,6 +1063,37 @@ class UpstreamChecker:
         named = {node.id for node in ast.walk(ast.parse(cell_code)) if isinstance(node, ast.Name)}
         return set(user_ns) - required_inputs - reads - binds - named
 
+    def _warn_settings_changed_above(
+        self, cell_code: str, required_inputs: set[str], statements_to_reexecute: list[str], current_cell_idx: int
+    ) -> None:
+        """NOTEBOOK-SETTING-ABOVE for each statement the cell builds
+        on that read a setting a statement above it changed after it ran
+        (`settings_changed_above`), whether the repair re-runs it or the
+        cell is given what it gave then. Once per reader, setting, writer
+        and cell. Not for a cell that only defines functions or classes,
+        whose bodies read nothing as the cell runs."""
+        found = settings_changed_above(
+            self.simulator.last_trace,
+            required_inputs,
+            self.tracking_state.reads,
+            self.simulator.statements.in_notebook,
+        )
+        if not found:
+            return
+        tree = parse_cell_source(cell_code)
+        if tree is None or all(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for node in tree.body
+        ):
+            return
+        rerun = set(statements_to_reexecute)
+        for changed in found:
+            rerun_now = changed.reader in rerun
+            key = (changed.reader, changed.setting, changed.writer, current_cell_idx, rerun_now)
+            if key in self._settings_warned:
+                continue
+            self._settings_warned.add(key)
+            warn_setting_changed_above(changed, rerun_now, current_cell_idx)
+
     def _warn_rebuilt_changed_below(
         self,
         rebuilt: set[str],
@@ -1237,6 +1278,7 @@ class UpstreamChecker:
             )
             rebuilt = self._rebuilt_names(statements_to_reexecute, restored_info)
             self._refuse_to_undo(unsaved, rebuilt)
+            self._warn_settings_changed_above(cell_code, required_inputs, statements_to_reexecute, current_cell_idx)
 
             executed_metrics = []
             # What each re-run statement wrote, by the cell it is in: the
@@ -1289,6 +1331,13 @@ class UpstreamChecker:
             written_in = self._written_in(statements_to_reexecute, written, notebook_cells)
             if skipped:
                 statements_to_reexecute = [code for code in statements_to_reexecute if code not in skipped]
+            if executed_metrics:
+                warn_repair_changed_modules(
+                    ran_statements(executed_metrics),
+                    self.shell.user_ns,
+                    statement_cells(notebook_cells),
+                    current_cell_idx,
+                )
             written.clear()
             self._keep_live_bindings(
                 self._repair_cells(statements_to_reexecute, restored_info, notebook_cells, current_cell_idx),
