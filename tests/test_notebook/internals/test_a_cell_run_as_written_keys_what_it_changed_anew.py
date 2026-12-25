@@ -128,10 +128,14 @@ def test_a_cached_method_called_after_a_change_in_the_cell_sees_it(shell):
     assert {name: ns[name] for name in NAMES} == _plain(EDITED)
 
 
-def test_what_the_cell_did_not_change_keeps_its_lineage(shell, statement_processor):
+@pytest.mark.parametrize("stored", [False, True], ids=["as-timed", "every-statement-stored"])
+def test_what_the_cell_did_not_change_keeps_its_lineage(shell, statement_processor, cash_instance, monkeypatch, stored):
     """Control: a value the cell run as written only read keeps its lineage
     and its tag, so the statements below reading it are still served; the
-    one it changed in place loses both, and is keyed by what it holds."""
+    one it changed in place loses both, and is keyed by what it holds.
+    Every statement stored: as on a loaded machine, ``Y = [7]`` among them."""
+    if stored:
+        monkeypatch.setattr(cash_instance.config, "min_execution_time_to_cache_seconds", 0.0)
     for cell in CELLS:
         _run(shell, cell, CELLS)
     lineage = statement_processor.tracking_state.variable_lineage
