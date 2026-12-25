@@ -1233,7 +1233,7 @@ def _recorded_reads_component(
 
     With *by_code*, a statement's key, the runtime's reads are also kept by
     the statement's text (``ReadRecord.read_by_code``), for the upstream
-    check's plan.
+    check's plan and its NOTEBOOK-SETTING-ABOVE.
 
     With *held_code*, a call's key, also which function each module
     attribute it reaches holds now (``ReadParts.code_at``): within one
@@ -1250,7 +1250,7 @@ def _recorded_reads_component(
         digest = hashlib.sha256(statement.encode("utf-8")).hexdigest()
         if ctx.record_reads:
             record.seen[digest] = live
-            if by_code and live.env:
+            if by_code and (live.env or live.mod):
                 record.read_by_code[code] = live
             elif by_code:
                 record.read_by_code.pop(code, None)

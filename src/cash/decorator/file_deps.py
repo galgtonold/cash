@@ -19,7 +19,7 @@ from .._type_memo import class_name
 from .._user_attrs import from_family, plain_getattr
 from ..code_digest import own_source_digest
 from ..content_hashers import lazy_frame_sources
-from ..exceptions import CashCacheIneffectiveWarning, CashCacheStoreFailedWarning
+from ..exceptions import CashCacheIneffectiveWarning, CashCacheStoreFailedWarning, CashWarning
 from ..file_source import FileDataSource
 from ..remote_source import (
     RemoteFileDataSource,
@@ -349,6 +349,11 @@ class FileDeps:
     def __init__(self, registry: FunctionRegistry, notices: Notices) -> None:
         self._registry = registry
         self._notices = notices
+        #: The cached functions whose body ran in this process
+        #: (`glance_memos`), and those a hit was checked for memos it left
+        #: unfilled (`warn_memos_left_unfilled`): each checked once.
+        self._body_ran: set[str] = set()
+        self._hit_checked: set[str] = set()
 
     def fold_declared_files(self, cf: CachedFunction, state_hash: str) -> str:
         """Fold which files ``file_depends_on=`` names, as written, into the key.
@@ -553,12 +558,60 @@ class FileDeps:
         cached function itself among them, as `memo_watch.glance` sees them,
         kept on *tracker* for `credit_remembered_reads`. *entry_unserved*:
         the call found an entry for its key and could not serve it."""
+        self._body_ran.add(func_name)
         func = self._registry.functions.get(func_name)
         if func is None or tracker is None:
             return
         memos = [fn for fn in self._registry.code_functions(func, func_name) if is_lru_memo(fn)]
         if memos:
             tracker.memo_glances = glance(dict.fromkeys(memos), func, ledger, state_hash, entry_unserved)
+
+    def warn_memos_left_unfilled(self, func_name: str) -> None:
+        """CACHE-MEMO-UNFILLED on the first hit of *func_name* in a process
+        where its body has not run: an ``lru_cache`` memo its code calls,
+        that reads a global, was not filled by the call the hit stood for.
+        Run without cash, the body fills it, and a later call of the memo
+        gets the answer it kept; after the hit it computes one from the
+        globals as they are then, which differ once one was rebound.
+
+        Asked once per function and process, so a hit costs one set lookup
+        after the first: the walk over the code the call reaches
+        (`FunctionRegistry.code_functions`) runs on that first hit only."""
+        if func_name in self._hit_checked:
+            return
+        self._hit_checked.add(func_name)
+        if func_name in self._body_ran:
+            # The body ran here before: it filled the memos as a run does,
+            # for the arguments it was called with.
+            return
+        func = self._registry.functions.get(func_name)
+        if func is None:
+            return
+        try:
+            memos = [
+                fn
+                for fn in dict.fromkeys(self._registry.code_functions(func, func_name))
+                if is_lru_memo(fn) and fn is not func and _reads_a_global(fn)
+            ]
+        except Exception:  # noqa: BLE001 - fails closed: no warning; a warning must not fail a hit
+            return
+        if not memos:
+            return
+        names = ", ".join(sorted({memo_name(m) for m in memos}))
+        first = memo_name(memos[0])
+        self._notices.warn_once(
+            CashWarning,
+            func_name,
+            "memo_unfilled",
+            f"@cash.cache on {func_name}: a hit returned the stored result without running the body, so "
+            f"the functools memo it calls ({names}) was not filled by this call. A later call of {first} "
+            f"computes its answer from the globals as they are now, where a run without cash gets the "
+            f"answer the memo kept from before a global changed.",
+            code="CACHE-MEMO-UNFILLED",
+            fix=f"put @cash.cache on {first} in place of the functools memo: it keys on the globals it "
+            f"reads, so its answer is the same whether or not a call above it was a hit.",
+            short=f"@cash.cache on {func_name}: a hit skipped the body, so it did not fill the functools memo {first!r}",
+        )
 
     def credit_remembered_reads(self, func_name: str, tracker: Any, args: tuple, kwargs: dict) -> None:
         """Add the files a helper read in an EARLIER call to this call's inputs.
@@ -798,3 +851,30 @@ class FileDeps:
             "split the read and the write.",
         )
         return True
+
+
+def _reads_a_global(memo: Any) -> bool:
+    """Whether the function under the ``lru_cache`` *memo* reads a name of
+    its module other than a module or the memo itself, or a closure
+    variable: what can give a filled memo and an empty one different
+    answers. ``return x + BASE`` does; ``return x * x`` and ``return
+    np.sqrt(x)`` do not."""
+    fn = plain_getattr(memo, "__wrapped__", None)
+    code = plain_getattr(fn, "__code__", None)
+    globals_ = plain_getattr(fn, "__globals__", None)
+    if not isinstance(code, types.CodeType) or not isinstance(globals_, dict):
+        return False
+    if code.co_freevars:
+        return True
+    stack = [code]
+    while stack:
+        scope = stack.pop()
+        for name in scope.co_names:
+            if name not in globals_:
+                continue
+            value = globals_[name]
+            if value is memo or issubclass(type(value), types.ModuleType):
+                continue
+            return True
+        stack.extend(const for const in scope.co_consts if isinstance(const, types.CodeType))
+    return False

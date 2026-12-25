@@ -8,7 +8,7 @@ search:
 !!! info "Applies to: both paths"
     Every warning code cash emits, for `@cash.cache` users and notebook users. Each code says which path it comes from.
 
-<!-- claim: cash/diagnostics.py:DIAGNOSTIC_CODES @c4e95f19 -->
+<!-- claim: cash/diagnostics.py:DIAGNOSTIC_CODES @15d86330 -->
 Every cash warning starts with a code in square brackets, such as
 `[CACHE-THRASH]`, and ends with a link to that code's section below.
 
@@ -88,11 +88,11 @@ its warning class.
 | Family | Prefix | Codes | What it reports |
 |---|---|---:|---|
 | [Annotations](#annot-codes) | `ANNOT-` | 2 | A `# @cash:` comment that cash could not honour. |
-| [Caching](#cache-codes) | `CACHE-` | 22 | Caching happened, or refused to, and it is worth saying. |
+| [Caching](#cache-codes) | `CACHE-` | 27 | Caching happened, or refused to, and it is worth saying. |
 | [Configuration](#config-codes) | `CONFIG-` | 3 | A setting cash found but could not act on. |
 | [Side effects](#impure-codes) | `IMPURE-` | 4 | The function does something a cache hit will not repeat. |
 | [Cache keys](#key-codes) | `KEY-` | 30 | Something the result depends on may not be in the cache key. |
-| [Notebook](#notebook-codes) | `NOTEBOOK-` | 30 | Only in notebooks: the cells around the one you run, or a statement cash runs every time to stay safe. |
+| [Notebook](#notebook-codes) | `NOTEBOOK-` | 32 | Only in notebooks: the cells around the one you run, or a statement cash runs every time to stay safe. |
 | [Randomness](#random-codes) | `RANDOM-` | 5 | A cached value that randomness makes non-reproducible. |
 | [Remote files](#remote-codes) | `REMOTE-` | 3 | Checking whether a remote file changed. |
 | [Storing results](#store-codes) | `STORE-` | 16 | The call succeeded, but its result was not written. |
@@ -166,6 +166,7 @@ Caching happened, or refused to, and it is worth saying. Every code here starts 
 | [CACHE-IF-BYPASSED](#cache-if-bypassed) | decorator | a chunked result was stored without running `cache_if` |
 | [CACHE-IF-RAISED](#cache-if-raised) | decorator | the `cache_if` predicate raised |
 | [CACHE-LOOP-GROWTH](#cache-loop-growth) | notebook | a loop stores every state of a growing value |
+| [CACHE-MEMO-UNFILLED](#cache-memo-unfilled) | decorator | a hit skipped the body, so a `functools.lru_cache` memo it calls was not filled |
 | [CACHE-NET-LOSS](#cache-net-loss) | decorator | caching this function costs more time than it saves |
 | [CACHE-NONDETERMINISTIC](#cache-nondeterministic) | decorator | computed again, a result differs from the one stored before |
 | [CACHE-NOT-WORTH-BYTES](#cache-not-worth-bytes) | notebook | a big, cheap value was not written to disk |
@@ -555,6 +556,50 @@ are still cached per call.
 
 **When it is safe to ignore.** It is not urgent: the extra writing has already
 stopped. A new kernel re-runs the loop from where storing stopped.
+
+### CACHE-MEMO-UNFILLED {#cache-memo-unfilled}
+
+<span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashWarning</span>
+
+<!-- claim: cash/decorator/file_deps.py:FileDeps.warn_memos_left_unfilled @f2fabc5c, cash/decorator/file_deps.py:_reads_a_global @6943635e -->
+**What happened.** A call of a cached function was a hit, so its body did
+not run, and neither did the call of a `functools.lru_cache` (or
+`functools.cache`) function the body makes. That memo was not filled for
+this call. The message names the cached function and the memo. It is said
+on the first hit of the function in a process where its body has not run,
+and only for a memo whose code reads a global of its module or a closure
+variable.
+
+**Why it matters.** Run without cash, the body fills the memo, and a later
+call of the memo with the same arguments returns the answer it kept, even
+after a global it reads was rebound. After the hit the memo is empty, so
+that later call computes from the globals as they are then: the program
+prints the newer value where plain Python prints the older one.
+
+```python
+BASE = 6
+
+@functools.lru_cache
+def memo(x):
+    return x + BASE
+
+@cash.cache
+def outer(x):
+    return memo(x) * 10
+
+outer(2)        # a hit in the second run: memo is not filled
+BASE = 1
+print(memo(2))  # 3 with the hit, 8 in plain Python
+```
+
+**What to do.** Put `@cash.cache` on the memo in place of
+`functools.lru_cache`. It keys on the globals it reads, so it gives the same
+answer whether or not a call above it was a hit. To keep the memo, clear it
+(`memo.cache_clear()`) when a global it reads changes, or pass the value as
+an argument.
+
+**When it is safe to ignore.** When nothing the memo reads changes while it
+holds answers: then filled or empty, it gives the same answer.
 
 ### CACHE-NET-LOSS {#cache-net-loss}
 
@@ -2397,8 +2442,10 @@ or a statement cash runs every time to stay safe. Every code here starts `NOTEBO
 | [NOTEBOOK-REDUCE-WROTE](#notebook-reduce-wrote) | notebook | a value's own `__reduce__` or `__getstate__` changes other values, so cash does not pickle it, and the statement is not stored |
 | [NOTEBOOK-RELOAD-STATE](#notebook-reload-state) | notebook | a reload or restart dropped state cells set on a module, and cash cannot rebuild it |
 | [NOTEBOOK-REPAIR-GAP](#notebook-repair-gap) | notebook | a statement above the cell, re-run to bring it up to date, failed, would read a value from below, or would leave the cell an earlier value because cash left out a statement it needs, so the cell runs as written, uncached |
+| [NOTEBOOK-REPAIR-MODULE](#notebook-repair-module) | notebook | a statement above the cell, run to bring it up to date, changed one of your modules, which a later Run All changes again |
 | [NOTEBOOK-SAVEFIG-SKIP](#notebook-savefig-skip) | notebook | a `plt.savefig` was not re-run |
 | [NOTEBOOK-SERVED-VIEW](#notebook-served-view) | notebook | a write into a pandas table served from the cache did not reach a NumPy array taken from the table before it |
+| [NOTEBOOK-SETTING-ABOVE](#notebook-setting-above) | notebook | a statement the cell builds on read a setting a cell above it changed after it ran |
 | [NOTEBOOK-SHARE-UNCHECKED](#notebook-share-unchecked) | notebook | not every variable sharing an object with a statement's outputs was found in time |
 | [NOTEBOOK-SHARED-KEPT](#notebook-shared-kept) | notebook | a value a variable below shares is kept as it is for a cell re-run on its own |
 | [NOTEBOOK-THREAD-ALIVE](#notebook-thread-alive) | notebook | a thread the cell started still runs after the cell ended |
@@ -3047,7 +3094,7 @@ purpose and no cell reads it any more.
 
 <span class="md-tag cash-warning-path">notebook</span> <span class="md-tag cash-warning-class">CashCacheIneffectiveWarning</span>
 
-<!-- claim: cash/notebook/upstream/replay.py:StatementReplay._failure @e96a67b5, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._unclosed_read @ea5b2914, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._overwritten_read @febd2a4c, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reopen_drawn_inputs @9261f967, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._failing_import_left_out @8ffec13c, cash/notebook/upstream/checker.py:UpstreamChecker._put_back @38708141, cash/notebook/ipython/upstream_phase.py:UpstreamResolution._step_aside @6a859690, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._writes_what_was_defined_again @11388d44, cash/notebook/upstream/replay.py:StatementReplay._defined_again_gap @e35826e2, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @3ee0f5f8, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._calls_on_a_global_changed_below @c77a7f9b -->
+<!-- claim: cash/notebook/upstream/replay.py:StatementReplay._failure @e96a67b5, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._unclosed_read @ea5b2914, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._overwritten_read @febd2a4c, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reopen_drawn_inputs @9261f967, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._failing_import_left_out @8ffec13c, cash/notebook/upstream/checker.py:UpstreamChecker._put_back @38708141, cash/notebook/ipython/upstream_phase.py:UpstreamResolution._step_aside @6a859690, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._writes_what_was_defined_again @11388d44, cash/notebook/upstream/replay.py:StatementReplay._defined_again_gap @e35826e2, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @76861b13, cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._calls_on_a_global_changed_below @c77a7f9b -->
 **What happened.** To give the cell what a run from the top gives, cash re-ran
 statements above it, and one of them failed because cash did not re-run first
 a statement above it that sets what it reads, or because it pickled a value
@@ -3080,6 +3127,33 @@ it: it is a gap in cash's plan.
 
 **When it is safe to ignore.** When the cells above have not changed since
 they last ran.
+
+### NOTEBOOK-REPAIR-MODULE {#notebook-repair-module}
+
+<span class="md-tag cash-warning-path">notebook</span> <span class="md-tag cash-warning-class">CashWarning</span>
+
+<!-- claim: cash/notebook/upstream/repair_notices.py:warn_repair_changed_modules @3ccabb54, cash/notebook/upstream/repair_notices.py:ran_statements @636bf268 -->
+**What happened.** You ran a cell on its own, and to bring what it reads up
+to date cash ran a statement above it that changes one of your modules: it
+sets data on the module (`lib.FACTOR = 7`) or calls a function that does
+(`a = lib.note(8)`, `note` appending to a list the module holds). The
+message names the statement, its cell and the module. It is said for a
+statement whose code ran, not one served from the cache.
+
+**Why it matters.** The module keeps the change. A plain kernel running the
+cell alone runs nothing above it, so a later Run All starts from the module
+as the file leaves it; after cash's repair it starts from the changed
+module, and runs the statement again on top of it. With `import lib` |
+`a = lib.note(8)` | `print(a)`, running the last cell alone and then Run All
+prints 2 where plain Python prints 1, as plain Jupyter does after a second
+Run All.
+
+**What to do.** For what a run from the top gives, restart the kernel and run
+the notebook from the top. Run the cells in order rather than a cell below
+alone when a cell above changes a module.
+
+**When it is safe to ignore.** When running the statement twice leaves the
+module as running it once does (setting the same value again).
 
 ### NOTEBOOK-SAVEFIG-SKIP {#notebook-savefig-skip}
 
@@ -3137,6 +3211,36 @@ it too. cash counts who reads the table's memory, not which column or which
 table, so it also warns for an array of another column the write leaves
 alone, or of another hit of the same cached result: an array keeps no trace
 of which hit or column it was taken from.
+
+### NOTEBOOK-SETTING-ABOVE {#notebook-setting-above}
+
+<span class="md-tag cash-warning-path">notebook</span> <span class="md-tag cash-warning-class">CashWarning</span>
+
+<!-- claim: cash/notebook/upstream/repair_notices.py:settings_changed_above @4e99a42b, cash/notebook/upstream/repair_notices.py:warn_setting_changed_above @0801807c, cash/notebook/upstream/checker.py:UpstreamChecker._warn_settings_changed_above @adc35a21 -->
+**What happened.** A statement the cell builds on read a setting (an
+environment variable, or data on one of your modules) before a statement in
+a cell above it changed that setting: you ran the reader before the setting
+above it, or edited the setting and ran it again. The message names the
+reader, the setting and the statement that changed it, and says which answer
+the cell got. It is said once per reader, setting and cell, and for each of
+the two outcomes below.
+
+**Why it matters.** There are two answers, and which one the cell gets
+depends on whether the reader's result was stored. With `os.environ["M"] =
+"9"` above `os.environ["M"] = "1"` above `x = [mode()]`, the reader run
+before the second setting, and `x.append(5)` below:
+
+- If cash re-runs the reader to rebuild `x`, it reads the new value and the
+  cell gives `[1, 5]`, as a run from the top does.
+- If the reader's result was stored, or the cell builds on the value in
+  memory, the cell gives `[9, 5]`, as a plain kernel does.
+
+**What to do.** Run the notebook from the top, or from the cell that changes
+the setting down, so every cell reads it as a run from the top does. See
+[A setting on your module or the environment, run out of order](known-limitations.md#a-setting-on-your-module-or-the-environment-run-out-of-order).
+
+**When it is safe to ignore.** When the reader's result does not depend on
+the value that changed.
 
 ### NOTEBOOK-SHARE-UNCHECKED {#notebook-share-unchecked}
 
