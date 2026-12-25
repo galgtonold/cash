@@ -41,7 +41,17 @@ def unwatched(monkeypatch):
 
 
 @pytest.fixture
-def seen(monkeypatch, cash_magics, mock_shell, unwatched):
+def unhurried(monkeypatch):
+    """Each holder digest has all the time it takes. Under its budget (a
+    tenth of a second here) a digest of ``parts`` on a loaded machine ran
+    out of time: the holder moved on, as it should, but was not carried,
+    and the counts below are of digests taken, not of time."""
+    monkeypatch.setattr(processor_module, "HOLDER_DIGEST_FLOOR_S", 600.0)
+    monkeypatch.setattr(processor_module, "HOLDER_DIGEST_BUDGET_S", 600.0)
+
+
+@pytest.fixture
+def seen(monkeypatch, cash_magics, mock_shell, unwatched, unhurried):
     """Each statement's ``(code, digests before, unchanged, changed)``, and
     the digests taken (``"digests"``)."""
     mock_shell.user_ns["__name__"] = "__main__"
