@@ -93,6 +93,7 @@ from cash.notebook.call_refs import (
     DIGEST_FIELD,
     SIZE_FIELD,
 )
+from cash.notebook.callee_reach import module_state_writes
 from cash.notebook.held_sentinels import find_for_call, put_back_for_call
 from cash.notebook.pyplot_state import pyplot_state
 from cash.notebook.read_handles import reaches_read_handle
@@ -172,6 +173,15 @@ def call_site_is_cacheable(
         # its first ``os.environ['MODE']`` after the variable changed, under
         # a statement said to run every time.
         return False, [_UNREADABLE_CALLEE_REASON]
+    modules = module_state_writes(code, user_ns)
+    if modules:
+        # ``r = f(5)`` with ``f`` setting ``lib.FACTOR``: the statement runs
+        # every time so the module has it (`module_state_writes`), and a hit
+        # of the call inside it would skip the set all the same. After a
+        # restart ``f(5)`` was served, and ``lib.scale(3)`` below read the
+        # module's first ``FACTOR``. Only a call slower than the floor was
+        # stored, so it showed on a loaded machine first.
+        return False, [_MODULE_STATE_REASON.format(modules=", ".join(sorted(modules)))]
     inputs = names_read(call_node) - local_names if variable_lineage is not None else set()
     return decide_cacheability(
         code=code,
@@ -186,6 +196,9 @@ def call_site_is_cacheable(
         scan_forbidden=scan_forbidden,
     )
 
+
+#: Why `call_site_is_cacheable` refuses a call that sets state on a module.
+_MODULE_STATE_REASON = "Sets state on module: {modules}; a stored call would not set it, so the call runs every time"
 
 #: Why `call_site_is_cacheable` refuses a call of a function built by ``exec``.
 _UNREADABLE_CALLEE_REASON = (
