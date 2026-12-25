@@ -39,7 +39,7 @@ STARTS = pytest.mark.parametrize("start", [_fresh_kernel, _after_a_restart], ids
 
 @STARTS
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_the_module_value_is_set_before_the_cell(cash_magics, lib_module, case, start):  # noqa: F811
+def test_the_module_value_is_set_before_the_cell(cash_magics, lib_module, case, start):  # noqa: F811 - pytest fixture named as a parameter
     cells = [*CASES[case], "out = (a, b)"]
     expected = _run_all_plain(cells)
 
@@ -58,7 +58,7 @@ def _gate(source: str, user_ns: dict) -> tuple[bool, list[str]]:
     )
 
 
-def test_the_gate_refuses_a_call_that_sets_state_on_a_module(cash_magics, lib_module):  # noqa: F811
+def test_the_gate_refuses_a_call_that_sets_state_on_a_module(cash_magics, lib_module):  # noqa: F811 - pytest fixture named as a parameter
     run_cash_cell(
         cash_magics, f"{IMPORT}\ndef f(v):\n    lib.FACTOR = v\n    return v\ndef g(v):\n    return lib.FACTOR + v"
     )
