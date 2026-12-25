@@ -1532,12 +1532,19 @@ class ReexecutionPlanner:
         Only a global a statement below *i* binds anew by its text (``RATE
         = [1]``): one only changed in place below (``log.append`` in a
         generator's draws) is the same object the call reads, and its
-        versions are the in-place passes' to follow."""
+        versions are the in-place passes' to follow.
+
+        And a global the call itself changes in place (one of *i*'s
+        outputs): re-run, *i* changes it again, so it needs the version it
+        read, not the one it left. ``l = [keep(1)]`` with ``keep``
+        appending to ``K``: rebuilt alone for the cell below, it appended
+        to the ``K`` its first run had left, and ``l`` held 2, not 1."""
         named = set(inputs)
         callee = self.callables.callee_globals(named, virtual_lineage, virtual_modules) & shadowed
         found = dict(input_hashes)
+        changes = set(simulation_trace[i].outputs or ())
         for v in sorted(callee - named):
-            if last_bound.get(v, -1) <= i:
+            if last_bound.get(v, -1) <= i and v not in changes:
                 continue
             p = latest_producer(simulation_trace, v, before=i)
             produced = (simulation_trace[p].produced_lineages or {}).get(v) if p is not None else None
