@@ -269,6 +269,15 @@ def test_a_miss_after_an_upgrade_names_the_library(disk_cash, monkeypatch, tmp_p
         library_versions.forget()
 
 
+def _settle(cash) -> None:
+    """Wait for every write the tiers of *cash* still have in flight."""
+    backend = cash.backend
+    for tier in getattr(backend, "backends", [backend]):
+        writes = getattr(tier, "_writes", None)
+        if writes is not None:
+            writes.wait_all()
+
+
 def test_the_versions_are_looked_up_once_not_on_every_call(disk_cash, monkeypatch):
     """Work count: after the first call, a call with a frame reads no
     distribution again and decides nothing about the class again."""
@@ -293,6 +302,13 @@ def test_the_versions_are_looked_up_once_not_on_every_call(disk_cash, monkeypatc
     for k in range(1, 6):
         summarise(frame, k)
     assert asked == []
+    # The disk tier writes on a thread of its own: the entries of the calls
+    # above, still being written, hashed their file names inside the count
+    # on a slow machine (macOS CI: 39 digests, 9.9 KB, where one call takes
+    # 19, 3.5 KB). Waited for, the count holds this call's work, its own
+    # write included.
+    _settle(disk_cash)
     with hashed_bytes() as hashed:
         summarise(frame, 6)
+        _settle(disk_cash)
     assert hashed.bytes < 8192
