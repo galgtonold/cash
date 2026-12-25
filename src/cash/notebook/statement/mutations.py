@@ -222,6 +222,7 @@ class MutationClassifier:
         outputs: set[str],
         extra_arguments: frozenset[str] = frozenset(),
         rewatch: bool = False,
+        as_called: ast.Module | None = None,
     ) -> tuple[set[str], set[str], set[str], bool]:
         """Classify a statement's standalone method-call receivers.
 
@@ -241,7 +242,13 @@ class MutationClassifier:
         what a statement of a loop body hands to code whose effect on it is
         unknown (``statement_watch_candidates``). With *rewatch*, what a
         known verdict does not hold is kept for :meth:`start_rewatch`.
+
+        *as_called* is *tree* with each call of a bound method or a partial
+        kept under a name spelt as the call it makes (``f()`` as
+        ``s.up()``, `live_bound_calls`): its receivers and arguments are
+        decided, *tree* is what runs.
         """
+        run_tree, tree = tree, as_called if as_called is not None else tree
         verdict = self.tracking_state.mutation_verdicts.get(source_hash)
         arguments, kept_only = self._call_arguments(tree, outputs)
         arguments = arguments | (extra_arguments - outputs)
@@ -276,7 +283,7 @@ class MutationClassifier:
                 pre_route.add(base)
                 continue
             if unwatched:
-                self.digests.watch(tree, self.shell.user_ns)
+                self.digests.watch(run_tree, self.shell.user_ns)
                 unwatched = False
             fingerprint = mutation_fingerprint(self.shell.user_ns.get(base), self.digests.digest)
             if fingerprint is None:
@@ -290,7 +297,7 @@ class MutationClassifier:
         # The result is learned into the verdict, so neither the next run nor
         # the simulation asks again: `print(df)` is learned as reading only.
         if classes.unknown_args and unwatched:
-            self.digests.watch(tree, self.shell.user_ns)
+            self.digests.watch(run_tree, self.shell.user_ns)
         deferred: dict[str, str] = {}
         whole = _handed_whole(tree) if classes.unknown_args else frozenset()
         for name in classes.unknown_args:

@@ -22,8 +22,10 @@ from ... import rewrite_in_place
 from ..._user_attrs import attribute_or
 from ...analysis.ast_util import walk_tree
 from ...analysis.mutation_effects import (
+    calls_through_bound_methods,
     control_structure_mutations,
     is_module_name,
+    live_bound_calls,
     live_function_source,
     statement_watch_candidates,
 )
@@ -239,6 +241,7 @@ class MutationRouting:
             run.source_hash,
             run.outputs,
             rewatch=True,
+            as_called=self._as_called(tree),
         )
         run.est_fit = self._classifier.estimator_fit_receivers(tree, run.outputs)
         if run.est_fit and _is_structure(tree):
@@ -250,6 +253,20 @@ class MutationRouting:
             run.metrics["estimator_fits"] = sorted(run.est_fit)
         self._route_unit(run)
         return mut_pre_route, set(), set()
+
+    def _as_called(self, tree: ast.Module | None) -> ast.Module | None:
+        """*tree* with each call of a bound method or a partial kept under a
+        name spelt as the call it makes (``f()`` as ``s.up()`` below ``f =
+        s.up``), read from the statement that bound the name, as the
+        simulation reads it from the notebook's text
+        (`calls_through_bound_methods`); None when it calls none."""
+        user_ns = self.shell.user_ns
+        try:
+            bound = live_bound_calls(tree, user_ns, self.tracking_state.executed_cell_codes.get)
+            return calls_through_bound_methods(tree, bound) if bound else None
+        except Exception:  # fails closed: the call is then decided by its own text and what its run is seen to change
+            logger.debug("could not spell out the bound calls of a statement", exc_info=True)
+            return None
 
     def _recall_verdict(self, verdict_hash: str) -> None:
         """Take in the verdict an earlier kernel recorded for a statement,

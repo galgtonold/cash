@@ -100,6 +100,7 @@ __all__ = [
     "ReceiverClasses",
     "StatementEffects",
     "attribute_root",
+    "bound_partial",
     "calls_through_bound_methods",
     "cell_bound_methods",
     "cell_effects",
@@ -107,6 +108,9 @@ __all__ = [
     "captured_call_receivers",
     "changed_loop_targets",
     "classify_receivers",
+    "live_bound_calls",
+    "static_value",
+    "UNREAD",
     "comprehension_watch_candidates",
     "condition_mutations",
     "control_structure_mutations",
@@ -236,11 +240,13 @@ def cell_definitions(code: str, kinds: type | tuple[type, ...]) -> tuple[tuple[s
 
 @functools.lru_cache(maxsize=8192)
 def cell_bound_methods(code: str) -> tuple[tuple[str, str], ...]:
-    """``(name, attribute)`` of each top-level ``name = receiver.method`` in
-    the cell *code*, in order, the attribute as its source: an attribute
+    """``(name, callable)`` of each top-level ``name = receiver.method`` in
+    the cell *code*, in order, the callable as its source: an attribute
     reached from a variable without a call on the way (``put =
-    bag.append``, ``f = s.inner.up``, ``g = rs[0].up``). Called, such a
-    name makes the method call the attribute spells
+    bag.append``, ``f = s.inner.up``, ``g = rs[0].up``), or a
+    ``functools.partial`` of a name or such an attribute (``put =
+    partial(push, bag)``, ``put = functools.partial(bag.append)``). Called,
+    such a name makes the call the callable spells
     (`calls_through_bound_methods`)."""
     tree = parse_cell_source(code)
     found = []
@@ -249,8 +255,10 @@ def cell_bound_methods(code: str) -> tuple[tuple[str, str], ...]:
             isinstance(node, ast.Assign)
             and len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name)
-            and isinstance(node.value, ast.Attribute)
-            and attribute_root(node.value) is not None
+            and (
+                (isinstance(node.value, ast.Attribute) and attribute_root(node.value) is not None)
+                or bound_partial(node.value) is not None
+            )
         ):
             continue
         try:
@@ -258,6 +266,25 @@ def cell_bound_methods(code: str) -> tuple[tuple[str, str], ...]:
         except (ValueError, AttributeError):
             continue
     return tuple(found)
+
+
+def bound_partial(node: ast.expr) -> ast.Call | None:
+    """*node* when it is ``partial(f, ...)`` or ``functools.partial(f,
+    ...)`` of a variable or an attribute reached from one, handed no
+    ``*args`` or ``**kwargs``; else None."""
+    if not (isinstance(node, ast.Call) and node.args):
+        return None
+    func = node.func
+    if not (
+        (isinstance(func, ast.Name) and func.id == "partial")
+        or (isinstance(func, ast.Attribute) and func.attr == "partial")
+    ):
+        return None
+    if attribute_root(node.args[0]) is None or isinstance(node.args[0], ast.Subscript):
+        return None
+    if any(isinstance(arg, ast.Starred) for arg in node.args) or any(kw.arg is None for kw in node.keywords):
+        return None
+    return node
 
 
 def attribute_root(node: ast.expr) -> str | None:
@@ -269,15 +296,17 @@ def attribute_root(node: ast.expr) -> str | None:
 
 
 def calls_through_bound_methods(tree: ast.Module | None, bound: Mapping[str, str]) -> ast.Module | None:
-    """*tree* with each call of a name of *bound* spelt as the method call it
-    makes: ``put(3)`` as ``bag.append(3)`` for ``{'put': 'bag.append'}``.
-    None when *tree* calls none of them, or binds one itself (``put =
+    """*tree* with each call of a name of *bound* spelt as the call it
+    makes: ``put(3)`` as ``bag.append(3)`` for ``{'put': 'bag.append'}``,
+    as ``push(bag, 3)`` for ``{'put': 'partial(push, bag)'}``. None when
+    *tree* calls none of them, or binds one itself (``put =
     other.append``, ``[put(x) for put in fs]``): what it calls then is not
     what *bound* says.
 
     A bound method kept under a name changes its receiver when called, and
-    the call's text names only the name: the receiver rules
-    (`classify_receivers`) read the call spelt out as theirs."""
+    a partial what it was handed, and the call's text names only the name:
+    the receiver rules (`classify_receivers`) and the argument rules
+    (`function_arg_mutations`) read the call spelt out as theirs."""
     if tree is None or not bound:
         return None
     stored = {node.id for node in walk_tree(tree) if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)}
@@ -300,10 +329,110 @@ def calls_through_bound_methods(tree: ast.Module | None, bound: Mapping[str, str
         def visit_Call(self, node: ast.Call) -> ast.AST:
             self.generic_visit(node)
             if isinstance(node.func, ast.Name) and node.func.id in methods:
-                node.func = copy_tree(methods[node.func.id])
+                method = copy_tree(methods[node.func.id])
+                partial = bound_partial(method)
+                if partial is None:
+                    node.func = method
+                else:
+                    node.func = partial.args[0]
+                    node.args = [*partial.args[1:], *node.args]
+                    given = {kw.arg for kw in node.keywords}
+                    node.keywords = [*(kw for kw in partial.keywords if kw.arg not in given), *node.keywords]
             return node
 
     return ast.fix_missing_locations(_SpellOut().visit(copy_tree(tree)))
+
+
+#: What `static_value` gives for a value it cannot read.
+UNREAD = object()
+
+
+def static_value(node: ast.expr, namespace: Mapping[str, Any]) -> Any:
+    """The value *node* names in *namespace*, read without running code of
+    the user's: a variable, an attribute reached from one (`static_attr`),
+    an item at a constant index or key of a list, a tuple or a dict
+    (``rs[0]``); `UNREAD` for anything else."""
+    if isinstance(node, ast.Name):
+        return namespace.get(node.id, UNREAD)
+    if isinstance(node, ast.Attribute):
+        owner = static_value(node.value, namespace)
+        return UNREAD if owner is UNREAD else static_attr(owner, node.attr, UNREAD)
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+        owner = static_value(node.value, namespace)
+        key = node.slice.value
+        if type(owner) in (list, tuple) and type(key) is int and -len(owner) <= key < len(owner):
+            return owner[key]
+        if type(owner) is dict and type(key) in (str, int):
+            return dict.get(owner, key, UNREAD)
+    return UNREAD
+
+
+def live_bound_calls(
+    tree: ast.Module | None, namespace: Mapping[str, Any], binding: Callable[[str], str | None]
+) -> dict[str, str]:
+    """``{name: callable}`` for each name *tree* calls that the statement
+    *binding* gives for it bound as `cell_bound_methods` reads (``f =
+    s.up``, ``put = partial(push, bag)``), while *namespace* still holds
+    what that text made: a method bound to the object the attribute's
+    receiver names, a ``functools.partial`` of what its text hands it.
+    The runtime's counterpart of the notebook text the simulation reads
+    (`calls_through_bound_methods`)."""
+    if tree is None:
+        return {}
+    found: dict[str, str] = {}
+    called = {
+        node.func.id for node in walk_tree(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    for name in sorted(called):
+        value = namespace.get(name)
+        if not issubclass(type(value), (types.MethodType, types.BuiltinMethodType, functools.partial)):
+            continue
+        code = binding(name)
+        if code is None:
+            continue
+        for bound, source in cell_bound_methods(code):
+            if bound != name:
+                continue
+            parsed = parse_cached(source)
+            if parsed is None or not parsed.body or not isinstance(parsed.body[0], ast.Expr):
+                continue
+            if _holds_what_it_spells(value, parsed.body[0].value, namespace):
+                found[name] = source
+    return found
+
+
+def _holds_what_it_spells(value: Any, spelt: ast.expr, namespace: Mapping[str, Any]) -> bool:
+    """Whether *value* is the bound method or the partial the source *spelt*
+    of `cell_bound_methods` makes, read off *namespace*."""
+    partial = bound_partial(spelt)
+    if partial is None:
+        return type(value) is not functools.partial and _is_named(spelt, value, namespace)
+    if type(value) is not functools.partial or len(value.args) != len(partial.args) - 1:
+        return False
+    if not _is_named(partial.args[0], value.func, namespace):
+        return False
+    return all(
+        static_value(arg, namespace) is held
+        for arg, held in zip(partial.args[1:], value.args)
+        if not isinstance(arg, ast.Constant)
+    )
+
+
+def _is_named(node: ast.expr, value: Any, namespace: Mapping[str, Any]) -> bool:
+    """Whether *node*, read off *namespace*, gives *value*: the object a
+    name or an item holds, or for an attribute a method of that name
+    bound to the object its receiver names (``bag.append`` read twice
+    gives two method objects)."""
+    if not isinstance(node, ast.Attribute):
+        held = static_value(node, namespace)
+        return held is not UNREAD and held is value
+    receiver = static_value(node.value, namespace)
+    return (
+        receiver is not UNREAD
+        and issubclass(type(value), (types.MethodType, types.BuiltinMethodType))
+        and attribute_or(value, "__self__", UNREAD) is receiver
+        and attribute_or(value, "__name__", None) == node.attr
+    )
 
 
 class NotebookSources:
@@ -2020,9 +2149,17 @@ def captured_call_receivers(tree: ast.Module | None, namespace: Mapping[str, Any
         if base not in namespace or method in RECEIVER_READONLY_WRITE_METHODS:
             continue
         value = namespace[base]
-        if issubclass(type(value), (types.ModuleType, type, _KNOWN_METHOD_TYPES)) or is_routine(value):
+        kind = type(value)
+        if issubclass(kind, (types.ModuleType, type)) or is_routine(value):
             continue
-        if builtin_hash_family(type(value)) is not None or rng_carrier_kind(value) is not None:
+        if issubclass(kind, _KNOWN_METHOD_TYPES) and static_attr(kind, method, None) is None:
+            # Not a method of the container's own: one called on what it
+            # holds (``r = rs[0].up()``), which may change that.
+            out.add(base)
+            continue
+        if issubclass(kind, _KNOWN_METHOD_TYPES) or builtin_hash_family(kind) is not None:
+            continue
+        if rng_carrier_kind(value) is not None:
             continue
         if chain_is_pure(method, frozenset()) or is_pandas_plot_call(method, value):
             continue
