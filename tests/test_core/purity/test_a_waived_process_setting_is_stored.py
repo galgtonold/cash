@@ -28,6 +28,7 @@ import os
 import signal
 import sys
 import textwrap
+import time
 import warnings
 from pathlib import Path
 
@@ -146,7 +147,17 @@ def _reset(module) -> None:
 @pytest.fixture
 def module(tmp_path, monkeypatch):
     """`_source` imported from a real file, with ``c`` a fresh Cash: the
-    comment is read from the file, as from a user's module."""
+    comment is read from the file, as from a user's module.
+
+    The logger a ``logging`` setting's line finds by its name is noted
+    against a budget of this thread's processor time
+    (`lookups_seen._note_object`); past it the call is not stored
+    (KEY-LIBRARY-STATE-UNREAD), whatever was waived. A full collection of
+    a long-running worker's heap landing in it spends that budget, so the
+    budget is lifted: what is tested is the waiver, not the clock."""
+    from cash.tracking import lookups_seen
+
+    monkeypatch.setattr(lookups_seen, "ANALYSIS_BUDGET_FLOOR_S", 600.0)
     monkeypatch.chdir(tmp_path)
     name = f"setting_waiver_{abs(hash(str(tmp_path))) % 10**9}"
     path = Path(tmp_path) / f"{name}.py"
@@ -217,10 +228,42 @@ def test_a_waived_setting_is_stored(module, function):
     codes, made = _twice(module, cached, name)
     assert "IMPURE-OBSERVED-EFFECTS" not in codes
     info = cached.cache_info()
-    assert (info["hits"], info["misses"]) == (1, 1), info["miss_reasons"]
+    assert (info["hits"], info["misses"]) == (1, 1), (info["miss_reasons"], codes)
     # The first call made it; the hit, as waived, did not.
     if made[0] is not None:
         assert made == [True, False]
+
+
+def _paused_once(monkeypatch, seconds: float) -> None:
+    """The first logger noted after this spends *seconds* of this thread's
+    processor time first: a collection of a big heap landing there."""
+    from cash.tracking import lookups_seen
+
+    real = lookups_seen._note_now
+    left = [1]
+
+    def paused(obj):
+        if left[0]:
+            left[0] = 0
+            start = time.thread_time()
+            while time.thread_time() - start < seconds:
+                pass
+        return real(obj)
+
+    monkeypatch.setattr(lookups_seen, "_note_now", paused)
+
+
+@pytest.mark.parametrize("function", ["def_waived_helper_logger", "comment_logger", "block_logger"])
+def test_a_pause_while_the_logger_is_noted_keeps_the_waived_call_stored(module, function, monkeypatch):
+    """Half a second of this thread's processor time spent elsewhere while
+    the first call notes the logger it found (a collection in a worker that
+    has run hundreds of tests): its waived setting is still stored."""
+    _paused_once(monkeypatch, 0.6)
+    cached = getattr(module, function)
+    codes, made = _twice(module, cached, "logger")
+    info = cached.cache_info()
+    assert (info["hits"], info["misses"]) == (1, 1), (info["miss_reasons"], codes)
+    assert made == [True, False]
 
 
 @pytest.mark.parametrize("function", [f"{kind}_{name}" for name in SETTINGS for kind in CONTROLS])

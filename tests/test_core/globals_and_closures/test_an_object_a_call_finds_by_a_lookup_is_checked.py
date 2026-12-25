@@ -180,6 +180,38 @@ def test_an_object_that_cannot_be_read_runs_uncached_with_a_warning(levels, monk
     assert any("KEY-LIBRARY-STATE-UNREAD" in str(w.message) for w in seen)
 
 
+def test_noting_past_the_budget_leaves_that_call_unstored_and_the_next_one_stored(levels, monkeypatch):
+    """Noting the logger the body found took more of the thread's processor
+    time than the budget (a collection of a big heap landing in it): that
+    call is not stored, and says why; the next call, noted in time, is
+    stored and served, and follows the logger once it changes."""
+    real = lookups_seen._note_now
+    left = [1]
+
+    def spent(obj):
+        if left[0]:
+            left[0] = 0
+            watch = lookups_seen._ACTIVE
+            if watch is not None:
+                watch.noting = watch.budget + 1.0  # spent before it notes
+        return real(obj)
+
+    monkeypatch.setattr(lookups_seen, "_note_now", spent)
+    c = Cash(backend="memory", register_magic=False)
+    cached = c.cache(level_now)
+    levels.setLevel(10)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        assert cached() == 10
+        assert cached() == 10
+        assert cached() == 10
+    info = cached.cache_info()
+    assert (info["hits"], info["misses"]) == (1, 2)
+    assert "KEY-LIBRARY-STATE-UNREAD" in [getattr(w.message, "code", None) for w in seen]
+    levels.setLevel(30)
+    assert cached() == 30
+
+
 def test_where_lookups_cannot_be_watched_it_is_said(levels, monkeypatch):
     """Another tool holds the monitoring ids: the call is stored as before,
     and says once that what it finds by a lookup is not checked."""
