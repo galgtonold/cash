@@ -20,6 +20,7 @@ import pytest
 
 from cash.backends.file_backend import FileBackend
 from cash.notebook.cache_status import CacheStatus
+from cash.notebook.statement import processor
 from tests._cell_driver import run_cash_cell
 from tests.conftest import ABOVE_PERSISTENCE_FLOOR_S
 
@@ -39,6 +40,17 @@ def clean_backend(tmp_path):
     backend = FileBackend(cache_dir=str(tmp_path / "cache"))
     yield backend
     backend.clear()
+
+
+@pytest.fixture(autouse=True)
+def _share_check_unhurried(monkeypatch):
+    """The share check of a stored statement's outputs has all the time it
+    takes. Past its budget (twice the statement's 0.2 s) the statement is
+    not stored and only runs again, which is right, but then nothing is
+    served after the restart: on a loaded machine (Windows, 3.13) the last
+    cell came out COMPUTED. Storing the function defined again is what is
+    checked here, not that budget."""
+    monkeypatch.setattr(processor, "SHARE_CHECK_FLOOR_S", 600.0)
 
 
 @pytest.fixture(autouse=True)

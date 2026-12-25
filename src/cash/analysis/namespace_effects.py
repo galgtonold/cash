@@ -1616,7 +1616,78 @@ def call_arguments(
             names |= argument_roots(arg, iterated) | read_by_helpers(arg, source)
     if named_users_calls:
         names |= _handed_globals(named_users_calls, user_ns, source)
+    names |= getter_read_bases(tree, user_ns)
     return _changeable(names | handed_through_items(tree, iterated, source), user_ns)
+
+
+def getter_read_bases(tree: ast.Module | None, user_ns: Mapping[str, Any]) -> frozenset[str]:
+    """The variables whose attribute *tree* reads through a getter of the
+    user's: a ``property``, a ``functools.cached_property`` or another
+    descriptor whose ``__get__`` the user wrote (``print({lazy.total})``).
+
+    Reading one runs code of the user's handed the object, as a call is:
+    a getter that sets ``self._n``, or a ``cached_property`` that stores
+    its answer on the object, changes it in place. A hit that skipped the
+    read left the object without the change, and a read below computed
+    the property again over what changed since (``[16]`` where a plain run
+    keeps ``[10]``). Decided by the class alone, not by whether the
+    property is filled yet, so the runtime and the simulation, which may
+    meet the object in another state, name the same variables. Not inside
+    a loop's or a branch's body, which the control structure owns.
+    """
+    if tree is None:
+        return frozenset()
+    found: set[str] = set()
+    seen: set[tuple[str, str]] = set()
+
+    def visit(node: ast.AST) -> None:
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Load)
+            and isinstance(node.value, ast.Name)
+            and (node.value.id, node.attr) not in seen
+        ):
+            seen.add((node.value.id, node.attr))
+            if node.value.id in user_ns and _read_through_users_getter(user_ns[node.value.id], node.attr):
+                found.add(node.value.id)
+        for field, value in ast.iter_fields(node):
+            if isinstance(node, _CONTROL_STATEMENTS) and field in _CONTROL_FIELDS:
+                continue
+            for child in value if isinstance(value, list) else (value,):
+                if isinstance(child, ast.AST) and not isinstance(child, _OWN_SCOPES):
+                    visit(child)
+
+    visit(tree)
+    return frozenset(found)
+
+
+_CONTROL_STATEMENTS = (ast.For, ast.AsyncFor, ast.While, ast.If, ast.With, ast.AsyncWith, ast.Try)
+_CONTROL_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers"})
+_OWN_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _read_through_users_getter(value: Any, attr: str) -> bool:
+    """Whether reading *attr* on *value*, an instance, runs a getter of
+    the user's found on its class (`getter_read_bases`). Looked up without
+    running anything."""
+    kind = type(value)
+    if issubclass(kind, (type, types.ModuleType)):
+        return False
+    try:
+        held = inspect.getattr_static(kind, attr, _NO_ATTRIBUTE)
+    except Exception:  # noqa: BLE001 - fails closed: a class whose lookup raises is watched around the statement
+        return True
+    if held is _NO_ATTRIBUTE or issubclass(type(held), (types.FunctionType, staticmethod, classmethod)):
+        return False
+    if issubclass(type(held), property):
+        return held.fget is not None and _users_code(held.fget)
+    if issubclass(type(held), functools.cached_property):
+        return _users_code(held.func)
+    getter = inspect.getattr_static(type(held), "__get__", None)
+    return type(getter) is types.FunctionType and _users_code(getter)
+
+
+_NO_ATTRIBUTE = object()
 
 
 def _live_user_function_source(user_ns: Mapping[str, Any]) -> Callable[[str], str | None]:
