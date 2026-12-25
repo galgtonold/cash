@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import builtins
 import importlib.util
+import itertools
 import logging
 import sys
 import textwrap
@@ -10,6 +11,7 @@ import types
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
+from cash._type_memo import class_dict, class_mro
 from cash._user_attrs import attribute_or, has_attribute, own_dict, static_attr
 from cash.control_markers import iteration_digest, strip_markers
 
@@ -17,7 +19,14 @@ from ...analysis.ast_util import parse_cached, walk_tree
 from ...analysis.cacheability import statement_writes_files
 from ...analysis.callee_effects import params_mutated_in_function, positional_param_names, resolve_function_def
 from ...analysis.code_analyzer import CodeAnalyzer
-from ...analysis.mutation_effects import live_function_source
+from ...analysis.mutation_effects import (
+    UNREAD,
+    attribute_root,
+    calls_through_bound_methods,
+    cell_bound_methods,
+    live_function_source,
+    static_value,
+)
 from ...analysis.mutations import consumed_input_names
 from ...tracking.randomness import rng_carrier_kind
 from .._trace import trace_event
@@ -1263,7 +1272,7 @@ class ReexecutionPlanner:
         stream counts as making it afresh, as one the plan runs does: the
         value it restores stands where it was made.
         """
-        if not stmts_to_run_indices:
+        if not stmts_to_run_indices and not restored_codes:
             return stmts_to_run_indices
         user_ns = self._user_ns()
         required = set(check.required_inputs or ())
@@ -1326,11 +1335,22 @@ class ReexecutionPlanner:
                     if (j not in scheduled or (draws_if_stream is not None and j in draws_if_stream))
                     and simulation_trace[j].stmt_code not in restored_codes
                     and (_draws(simulation_trace[j], name) or _calls_into(simulation_trace, j, name))
-                    and (not changers_only or _changed_by_its_calls(simulation_trace[j].stmt_code, name, user_ns))
+                    and (not changers_only or _changes_by_its_calls(simulation_trace, j, name, user_ns))
                 ]
                 if not drawers:
                     continue
-                read_after = (end == len(simulation_trace) and name in required) or any(
+                # The cell run reads it too through a method of it kept
+                # under a name (``b = f()`` below ``f = s.take``).
+                read_after = (
+                    end == len(simulation_trace)
+                    and (
+                        name in required
+                        or any(
+                            _method_held_on(simulation_trace, read, len(simulation_trace), name)
+                            for read in sorted(required)
+                        )
+                    )
+                ) or any(
                     k in scheduled
                     and (name in (simulation_trace[k].inputs or ()) or _calls_into(simulation_trace, k, name))
                     for k in range(drawers[0] + 1, end)
@@ -2352,6 +2372,14 @@ def _calls_into(simulation_trace: list, index: int, name: str) -> bool:
         if p is None:
             continue
         producer = simulation_trace[p]
+        receiver = _method_bound_on(producer.stmt_code, read)
+        if receiver is not None:
+            # ``f = s.take``: a call of ``f`` runs ``take`` on ``s``, or on
+            # what ``rs`` of ``f = rs[0].take`` holds (``rs = [s]``).
+            if _method_held_on(simulation_trace, read, before, name):
+                return True
+            todo.append((receiver, p))
+            continue
         followed = _callable_bound(producer.stmt_code, read)
         if followed is None:
             continue
@@ -2362,6 +2390,88 @@ def _calls_into(simulation_trace: list, index: int, name: str) -> bool:
             inputs &= followed
         todo.extend((found, p) for found in sorted(inputs) if found != name)
     return False
+
+
+def _changes_by_its_calls(simulation_trace: list, index: int, name: str, user_ns: Mapping[str, Any]) -> bool:
+    """`_changed_by_its_calls` of trace entry *index*, asked before the plan
+    has run it: its calls of a bound method kept under a name are asked as
+    the calls they make (`_as_called`), and one whose receiver the kernel
+    does not hold yet (``r = f()`` below ``rs = [s]`` and ``f =
+    rs[0].up``) is taken to change *name*: it reaches *name*'s object
+    (`_method_held_on`), and what it does to it is told only by running."""
+    stmt_code = simulation_trace[index].stmt_code
+    spelt = _as_called(simulation_trace, index)
+    if _changed_by_its_calls(spelt, name, user_ns):
+        return True
+    return spelt != stmt_code and any(
+        root not in user_ns and not has_attribute(builtins, root) for root in _callee_roots(spelt)
+    )
+
+
+def _as_called(simulation_trace: list, index: int) -> str:
+    """The text of trace entry *index*, each call of a bound method or a
+    partial kept under a name spelt as the call it makes, by the statement
+    the trace binds the name with last (``r = f()`` as ``r = s.up()`` below
+    ``f = s.up``): asked before the plan has made the name, the call is
+    asked of what the kernel holds, ``s``."""
+    stmt_code = simulation_trace[index].stmt_code
+    tree = parse_cached(textwrap.dedent(stmt_code))
+    if tree is None:
+        return stmt_code
+    bound: dict[str, str] = {}
+    for node in walk_tree(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id not in bound:
+            p = latest_producer(simulation_trace, node.func.id, before=index)
+            if p is None:
+                continue
+            for name, source in cell_bound_methods(textwrap.dedent(simulation_trace[p].stmt_code)):
+                if name == node.func.id:
+                    bound[name] = source
+    spelt = calls_through_bound_methods(tree, bound)
+    return stmt_code if spelt is None else ast.unparse(spelt)
+
+
+def _method_held_on(simulation_trace: list, read: str, before: int, name: str) -> bool:
+    """Whether *read*, as the trace binds it last before *before*, is a
+    method of *name*'s object kept under a name (``f = s.take``, ``f =
+    rs[0].take`` below ``rs = [s]``)."""
+    p = latest_producer(simulation_trace, read, before=before)
+    if p is None:
+        return False
+    receiver = _method_bound_on(simulation_trace[p].stmt_code, read)
+    return receiver is not None and (receiver == name or _holds_in_display(simulation_trace, receiver, p, name))
+
+
+def _method_bound_on(stmt_code: str, name: str) -> str | None:
+    """The variable whose method *stmt_code* binds to *name* (``s`` for
+    ``f = s.take``, ``rs`` for ``f = rs[0].take``), else None
+    (`cell_bound_methods`)."""
+    for bound, attribute in cell_bound_methods(textwrap.dedent(stmt_code)):
+        if bound == name:
+            parsed = parse_cached(attribute)
+            if parsed is not None and parsed.body and isinstance(parsed.body[0], ast.Expr):
+                return attribute_root(parsed.body[0].value)
+    return None
+
+
+def _holds_in_display(simulation_trace: list, holder: str, before: int, name: str) -> bool:
+    """Whether *holder*, as the trace binds it last before *before*, is a
+    list, a tuple, a set or a dict written out with *name* among its items
+    (``rs = [s]``)."""
+    p = latest_producer(simulation_trace, holder, before=before)
+    if p is None:
+        return False
+    tree = parse_cached(textwrap.dedent(simulation_trace[p].stmt_code))
+    if tree is None or len(tree.body) != 1 or not isinstance(tree.body[0], ast.Assign):
+        return False
+    value = tree.body[0].value
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        items = value.elts
+    elif isinstance(value, ast.Dict):
+        items = value.values
+    else:
+        return False
+    return any(isinstance(item, ast.Name) and item.id == name for item in items)
 
 
 def _callable_bound(stmt_code: str, name: str) -> set[str] | None:
@@ -2494,7 +2604,12 @@ def _changed_by_its_calls(stmt_code: str, name: str, user_ns: Mapping[str, Any])
     take(o): return o.xs.pop(0)``. The statement's text does not change
     *name*, the callable's does, so a run from the top leaves *name* changed
     for the statement below as a draw from a stream does (``a = s.take()``
-    left out handed ``b = s.take()`` the 1 a run gives ``a``)."""
+    left out handed ``b = s.take()`` the 1 a run gives ``a``).
+
+    The same for a method reached through an item (``a = rs[0].take()``)
+    and for a bound method kept under a name (``f = s.take``, then ``a =
+    f()``): the receiver is the object the kernel holds, *name*'s or one
+    *name* holds (`_holds`)."""
     tree = parse_cached(textwrap.dedent(stmt_code))
     if tree is None:
         return False
@@ -2519,12 +2634,16 @@ def _changed_by_its_calls(stmt_code: str, name: str, user_ns: Mapping[str, Any])
         if not mutated:
             continue
         params = positional_param_names(fdef)
-        handed: list[tuple[str, ast.expr]] = []
         if receiver is not None:
             if not params:
                 continue
-            handed.append((params[0], receiver[0]))
+            node, held = receiver
+            if params[0] in mutated and (
+                _rooted_at(node, name) if node is not None else _holds(user_ns.get(name), held)
+            ):
+                return True
             params = params[1:]
+        handed: list[tuple[str, ast.expr]] = []
         for param, arg in zip(params, call.args):
             if isinstance(arg, ast.Starred):
                 break
@@ -2533,6 +2652,27 @@ def _changed_by_its_calls(stmt_code: str, name: str, user_ns: Mapping[str, Any])
         if any(param in mutated and _rooted_at(arg, name) for param, arg in handed):
             return True
     return False
+
+
+#: How many items or attributes `_holds` looks through.
+_HELD_LOOKED_AT = 1024
+
+
+def _holds(value: Any, obj: Any) -> bool:
+    """Whether *value* is *obj*, or holds it one step in: an item of a list,
+    a tuple or a dict, or an attribute kept in its own dict (``rs = [s]``
+    holds ``s``). Read without running code of the user's."""
+    if value is obj:
+        return True
+    kind = type(value)
+    if kind in (list, tuple):
+        items: Iterable[Any] = value
+    elif kind is dict:
+        items = dict.values(value)
+    else:
+        held = own_dict(value)
+        items = dict.values(held) if held is not None else ()
+    return any(item is obj for item in itertools.islice(items, _HELD_LOOKED_AT))
 
 
 def _rooted_at(node: ast.expr, name: str) -> bool:
@@ -2554,16 +2694,32 @@ def _dotted_name(node: ast.expr) -> str | None:
     return ".".join([node.id, *reversed(parts)])
 
 
-def _user_callee(
-    func: ast.expr, user_ns: Mapping[str, Any]
-) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, tuple[ast.expr, Any] | None] | None:
+_Callee = tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, tuple[ast.expr | None, Any] | None]
+
+
+def _user_callee(func: ast.expr, user_ns: Mapping[str, Any]) -> _Callee | None:
     """The ``def`` of the user's function *func* calls, by the kernel's
     values, its dotted name, and, for a method called on an instance, the
     receiver's node and value (its first parameter); None for any other
-    callee. Read without running code of the user's (`static_attr`)."""
+    callee. Read without running code of the user's (`static_attr`).
+
+    A method reached through an item (``rs[0].take``) is read off the
+    item's value; a bound method kept under a name (``f`` of ``f = s.take``)
+    off the object it is bound to, the receiver's node then None."""
+    if isinstance(func, ast.Name) and type(user_ns.get(func.id)) is types.MethodType:
+        bound = user_ns[func.id]
+        return _method_of(bound.__func__, bound.__self__, func.id, None)
     dotted = _dotted_name(func)
     if dotted is None:
-        return None
+        if not isinstance(func, ast.Attribute):
+            return None
+        owner = static_value(func.value, user_ns)
+        if owner is UNREAD or isinstance(owner, (type, types.ModuleType)):
+            return None
+        held = own_dict(owner)
+        if held is not None and func.attr in held:
+            return None
+        return _method_of(static_attr(type(owner), func.attr, None), owner, func.attr, func.value)
     fdef = resolve_function_def(dotted, lambda callee: live_function_source(callee, user_ns))
     if fdef is None:
         return None
@@ -2583,31 +2739,47 @@ def _user_callee(
     return fdef, dotted, (func.value, owner)
 
 
+def _method_of(fn: Any, owner: Any, name: str, node: ast.expr | None) -> _Callee | None:
+    """The method *fn* of the user's, called on *owner*, as `_user_callee`
+    gives it; None for anything but a plain function of the user's."""
+    if type(fn) is not types.FunctionType or isinstance(owner, (type, types.ModuleType)):
+        return None
+    fdef = resolve_function_def(name, lambda _name: _function_source(fn))
+    if fdef is None:
+        return None
+    return fdef, name, (node, owner)
+
+
 def _changes_self_through_its_methods(fdef: ast.FunctionDef | ast.AsyncFunctionDef, receiver: Any) -> bool:
     """Whether the method *fdef*, called on *receiver*, calls a method of
-    *receiver*'s own (``self.drop()``) whose body changes ``self`` in place,
-    followed through such calls."""
-    pending = [fdef]
-    seen: set[str] = set()
+    *receiver*'s own (``self.drop()``, or a base class's through
+    ``super().drop()``) whose body changes ``self`` in place, followed
+    through such calls."""
+    mro = class_mro(type(receiver))
+    pending = [(fdef, _defining_class(mro, fdef.name, 0))]
+    seen: set[tuple[int, str]] = set()
     while pending and len(seen) < _METHODS_FOLLOWED:
-        current = pending.pop()
+        current, at = pending.pop()
         params = positional_param_names(current)
         if not params:
             continue
         own = params[0]
         for node in walk_tree(current):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == own
-            ):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            on = node.func.value
+            if isinstance(on, ast.Name) and on.id == own:
+                start = 0
+            elif _is_super(on) and at is not None:
+                start = at + 1
+            else:
                 continue
             method = node.func.attr
-            if method in seen:
+            found = _defining_class(mro, method, start)
+            if found is None or (found, method) in seen:
                 continue
-            seen.add(method)
-            fn = static_attr(type(receiver), method, None)
+            seen.add((found, method))
+            fn = class_dict(mro[found]).get(method)
             if type(fn) is not types.FunctionType:
                 continue
             callee = resolve_function_def(method, lambda _name, fn=fn: _function_source(fn))
@@ -2616,8 +2788,22 @@ def _changes_self_through_its_methods(fdef: ast.FunctionDef | ast.AsyncFunctionD
             names = positional_param_names(callee)
             if names and names[0] in params_mutated_in_function(callee):
                 return True
-            pending.append(callee)
+            pending.append((callee, found))
     return False
+
+
+def _defining_class(mro: tuple, method: str, start: int) -> int | None:
+    """The place in *mro*, from *start* on, of the first class whose own
+    namespace holds *method*; None when none does."""
+    for at in range(start, len(mro)):
+        if method in class_dict(mro[at]):
+            return at
+    return None
+
+
+def _is_super(node: ast.expr) -> bool:
+    """Whether *node* is ``super()`` or ``super(Cls, self)``."""
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "super"
 
 
 def _function_source(fn: types.FunctionType) -> str | None:
@@ -2635,6 +2821,11 @@ def _draw_told(stmt_code: str, found: tuple[frozenset[str], bool] | None, user_n
     names, _ = found
     if any(name not in user_ns for name in names):
         return None
+    if any(root not in user_ns and not has_attribute(builtins, root) for root in _callee_roots(stmt_code)):
+        # What it calls is not made yet (``f`` of ``r = f()`` below ``f =
+        # s.take``): whether the call changes what it draws from is asked
+        # of the callable (`_changed_by_its_calls`).
+        return None
     if any(isinstance(user_ns[name], types.ModuleType) for name in names):
         try:
             roots = {root for root, _ in names_read(stmt_code)}
@@ -2643,6 +2834,19 @@ def _draw_told(stmt_code: str, found: tuple[frozenset[str], bool] | None, user_n
         if any(root not in user_ns and not has_attribute(builtins, root) for root in roots):
             return None
     return _draw_runs(stmt_code, found, user_ns, refuse=False)
+
+
+def _callee_roots(stmt_code: str) -> set[str]:
+    """The variables the callables *stmt_code* calls are reached from
+    (``f`` of ``f(8)``, ``s`` of ``s.inner.take()``)."""
+    tree = parse_cached(textwrap.dedent(stmt_code))
+    if tree is None:
+        return set()
+    return {
+        root
+        for node in walk_tree(tree)
+        if isinstance(node, ast.Call) and (root := attribute_root(node.func)) is not None
+    }
 
 
 def with_conditional_draws(

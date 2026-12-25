@@ -106,7 +106,7 @@ cache under the rules below. See
 
 #### Method calls
 
-<!-- claim: cash/analysis/mutation_effects.py:classify_receivers @3854a76b, cash/analysis/mutations.py:KNOWN_PURE_METHODS @abbc2ea0, cash/analysis/mutations.py:chain_is_pure @404cc05d, cash/analysis/mutations.py:_TopLevelCallCollector._bare_call @6775632d, cash/analysis/mutation_effects.py:captured_call_receivers @976a2a6a, cash/analysis/namespace_effects.py:call_arguments @fbcae3a2 -->
+<!-- claim: cash/analysis/mutation_effects.py:classify_receivers @3854a76b, cash/analysis/mutations.py:KNOWN_PURE_METHODS @abbc2ea0, cash/analysis/mutations.py:chain_is_pure @404cc05d, cash/analysis/mutations.py:_TopLevelCallCollector._bare_call @6775632d, cash/analysis/mutation_effects.py:captured_call_receivers @1dbabbf4, cash/analysis/namespace_effects.py:call_arguments @fbcae3a2 -->
 A method call has no assignment target, so cash classifies its object:
 
 - **Not a change.** A call on a module (`np.mean(x)`, `time.sleep(1)`), a call
@@ -137,7 +137,9 @@ A method call has no assignment target, so cash classifies its object:
   bare call (`im.add_qc(df)`) is fingerprinted in full the same way, and so is
   the object of a call whose result is kept (`history = net.fit(X)`) the first
   time the statement runs, unless cash knows its methods: a builtin container,
-  a frame, an array or a random generator. One that cannot be fingerprinted
+  a frame, an array or a random generator. A method a builtin container does
+  not have is called on what it holds (`r = rs[0].up()`), and the container is
+  fingerprinted then. One that cannot be fingerprinted
   counts as changed. A variable handed to a function of your own (one defined
   in the notebook or in a module of your project), or to a method of a class of
   your own, is fingerprinted wherever the call is: `summary =

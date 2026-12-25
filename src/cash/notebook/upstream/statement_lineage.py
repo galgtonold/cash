@@ -21,11 +21,13 @@ from cash._user_attrs import attribute_or, instance_of
 
 from ..._clock import perf_counter as _perf_counter
 from ...analysis.ast_util import parse_cached, walk_tree
+from ...analysis.callee_effects import function_arg_mutations
 from ...analysis.code_analyzer import CodeAnalyzer, clean_cell_source, parse_cell_source
 from ...analysis.mutation_effects import (
     WATCHED_STRUCTURES,
     StatementEffects,
     attribute_root,
+    bound_partial,
     calls_through_bound_methods,
     captured_call_receiver_names,
     cell_bound_methods,
@@ -241,6 +243,31 @@ def _present_file_keys(paths: set[str]) -> tuple[frozenset[str], dict[str, tuple
     return present, keys
 
 
+def _bound_once(notebook_cells: list[str], names: set[str]) -> frozenset[str]:
+    """Those of *names* that the cells *notebook_cells* bind once: in one
+    place of one statement, by an assignment, a loop, a ``def``, an import
+    or any other binding."""
+    if not names:
+        return frozenset()
+    counts = dict.fromkeys(names, 0)
+    for code in notebook_cells:
+        tree = parse_cell_source(code)
+        for node in walk_tree(tree) if tree is not None else ():
+            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                found = node.id
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                found = node.name
+            elif isinstance(node, ast.alias):
+                found = node.asname or node.name.split(".")[0]
+            elif isinstance(node, ast.arg):
+                found = node.arg
+            else:
+                continue
+            if found in counts:
+                counts[found] += 1
+    return frozenset(name for name, count in counts.items() if count == 1)
+
+
 class StatementLineage:
     """The key and output lineages of one simulated statement, as the runtime has them.
 
@@ -279,6 +306,9 @@ class StatementLineage:
         #: receiver.method`` across the notebook's cells, in order (see
         #: ``set_notebook_functions``).
         self._notebook_bound_methods: dict[str, list[str]] = {}
+        #: The names of ``_notebook_bound_methods`` no statement of the
+        #: notebook binds but the one there (see ``set_notebook_functions``).
+        self._bound_once: frozenset[str] = frozenset()
         #: The notebook's cells, joined (see ``set_notebook_functions``): a
         #: statement found in them is the notebook's (``in_notebook``).
         self._notebook_text = ""
@@ -370,6 +400,7 @@ class StatementLineage:
                 bound.setdefault(name, []).append(attribute)
         self._notebook_functions = sources
         self._notebook_bound_methods = bound
+        self._bound_once = _bound_once(notebook_cells, {name for name, found in bound.items() if len(found) == 1})
 
     @property
     def notebook_functions(self) -> Mapping[str, str]:
@@ -550,16 +581,20 @@ class StatementLineage:
                 mutated |= unseen
         return mutated
 
-    def _bound_method_receivers(self, tree: ast.Module, virtual_modules: set[str] | None) -> set[str]:
+    def _bound_method_receivers(self, stmt_code: str, tree: ast.Module, virtual_modules: set[str] | None) -> set[str]:
         """The receivers *tree* changes by calling a bound method kept under
         a name: ``put(3)`` below ``put = bag.append`` changes ``bag``, as
-        ``bag.append(3)`` does. The call's text names only ``put``; the
+        ``bag.append(3)`` does; below ``put = partial(push, bag)``, as
+        ``push(bag, 3)`` does. The call's text names only ``put``; the
         runtime sees ``bag`` change as it runs (`EffectsRecord`), and the
         simulation, with no run to go by (a fresh kernel), reads the
         notebook's ``put = bag.append``, taken only while the walk's edges
-        still link ``put`` to ``bag``: rebound since, it holds another
-        object. The call spelt out is decided by the receiver rules, an
-        undecided receiver assumed to change, as ``bag.append(3)`` is."""
+        still link ``put`` to what it holds: rebound since, it holds another
+        object. The call spelt out is decided by the receiver rules and
+        the runtime's verdict on it, an undecided receiver assumed to
+        change, as ``bag.append(3)`` is, and
+        by what a function of the notebook's it reaches changes of what it
+        is handed (`function_arg_mutations`)."""
         known = self._notebook_bound_methods
         if not known:
             return set()
@@ -573,16 +608,36 @@ class StatementLineage:
                 parsed = parse_cached(attribute)
                 if parsed is None or not parsed.body or not isinstance(parsed.body[0], ast.Expr):
                     continue
-                if attribute_root(parsed.body[0].value) in linked:
+                value = parsed.body[0].value
+                if bound_partial(value) is not None:
+                    # A partial links no edge to what it holds, at run time
+                    # either: taken when nothing else in the notebook binds
+                    # the name.
+                    if name in self._bound_once:
+                        bound[name] = attribute
+                    break
+                if attribute_root(value) in linked:
                     bound[name] = attribute
                     break
         spelt = calls_through_bound_methods(tree, bound)
         if spelt is None:
             return set()
+        # What the runtime saw the call change, read off the call spelt out
+        # as here (`MutationRouting._as_called`), else undecided.
         classes = classify_receivers(
-            spelt, self.shell.user_ns, lambda: None, arguments=(), virtual_modules=virtual_modules or ()
+            spelt,
+            self.shell.user_ns,
+            lambda: self._mutation_verdict(statement_source_hash(stmt_code)),
+            arguments=(),
+            virtual_modules=virtual_modules or (),
         )
-        return set(classes.mutated | classes.unknown_receivers)
+        try:
+            handed = function_arg_mutations(spelt, self._function_source)
+        except Exception:  # noqa: BLE001 - fails closed: the call's receivers still count; what the callee changes of its arguments is then the runtime's to see
+            handed = frozenset()
+        return set(classes.mutated | classes.unknown_receivers | handed) - {
+            name for name in handed if is_module_name(name, self.shell.user_ns, virtual_modules or ())
+        }
 
     def reads_writes(
         self,
@@ -629,7 +684,7 @@ class StatementLineage:
                 else lambda changed: self._inputs_moved(inputs - outputs - changed, virtual_lineage, stmt_code),
             )
             outputs |= effects.arg_mutations
-            outputs |= self._bound_method_receivers(tree, virtual_modules)
+            outputs |= self._bound_method_receivers(stmt_code, tree, virtual_modules)
         if not is_control_body(stmt_code):
             # A statement that sets state on a local module changes the
             # module, as the runtime routes it (``MutationRouting.route``).
