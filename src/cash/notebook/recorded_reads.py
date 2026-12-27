@@ -171,6 +171,7 @@ def imported_data_component(
     *,
     as_run: bool,
     in_notebook: Callable[[str], bool] | None = None,
+    made_above: Callable[[str], bool] | None = None,
 ) -> str:
     """The lineage component of *name* that ``from mylib import CONFIG``
     (*code*) binds to a local module's data: what the module holds there,
@@ -204,7 +205,7 @@ def imported_data_component(
             else:
                 recorded = record.seen.get(key)
                 if recorded is not None:
-                    taken = choose(recorded, live, record.writes, in_notebook)
+                    taken = choose(recorded, live, record.writes, in_notebook, made_above)
         label, digest = taken.mod[0]
         return f":from_data:{label}={digest}"
     return ""
@@ -467,18 +468,33 @@ def choose(
     live: ReadParts,
     writes: Mapping[str, Write] | None,
     in_notebook: Callable[[str], bool] | None,
+    made_above: Callable[[str], bool] | None = None,
 ) -> ReadParts:
     """The values a key not made by the runtime takes: each one *live* as a
     rule, the *recorded* one where the difference is the notebook's own doing
     -- the live value is what a statement of the notebook left -- or cannot
-    be told (a value that cannot be hashed)."""
+    be told (a value that cannot be hashed).
+
+    Not where the statement that left the live value stands above the one
+    keyed (*made_above*, the simulation's walk so far): a run from the top
+    reads that value there. Clicked ``os.environ['M'] = '9'`` with ``def
+    mode()``, then ``x = [mode()]``, then ``os.environ['M'] = '1'`` above
+    it, then ``x.append(5)``: keyed on the recorded ``'9'``, ``x`` matched
+    and the cell gave ``[9, 5]``, where Run All gives ``[1, 5]``; keyed on
+    the live value, the check re-runs the reader. A setting below the
+    reader is not yet walked, so the reader keeps what it read."""
 
     def pick(kind: str, rec: tuple[tuple[str, str], ...], now: tuple[tuple[str, str], ...]):
         seen = dict(rec)
         chosen = []
         for label, digest in now:
             old = seen.get(label)
-            if old is not None and old != digest and _keep_recorded(kind, label, old, digest, writes, in_notebook):
+            if (
+                old is not None
+                and old != digest
+                and _keep_recorded(kind, label, old, digest, writes, in_notebook)
+                and not _made_above(kind, label, writes, made_above)
+            ):
                 digest = old
             chosen.append((label, digest))
         return tuple(chosen)
@@ -513,6 +529,17 @@ def changed_since_read(
         if write is not None and write.digest == digest and in_notebook(write.code):
             return label, write
     return None
+
+
+def _made_above(
+    kind: str, label: str, writes: Mapping[str, Write] | None, made_above: Callable[[str], bool] | None
+) -> bool:
+    """Whether the last change to *label* was made by a statement above the
+    one being keyed (*made_above*)."""
+    if made_above is None:
+        return False
+    write = (writes or {}).get(f"{kind}:{label}")
+    return write is not None and made_above(write.code)
 
 
 def _keep_recorded(

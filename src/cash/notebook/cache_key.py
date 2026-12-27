@@ -325,6 +325,10 @@ class CacheKeyContext:
     #: Whether a statement's text is one of the notebook's cells: a change it
     #: made is the notebook's own (``recorded_reads.choose``). None: none is.
     in_notebook: Callable[[str], bool] | None = None
+    #: Whether a statement's text stands above the one keyed, in the
+    #: simulation's walk from the top: a change it made is what a run from
+    #: the top reads there (``recorded_reads.choose``). None: none does.
+    made_above: Callable[[str], bool] | None = None
     #: The runtime's own key for a statement it runs recorded: one that looks
     #: names up by a string its trace follows (`lookups_followed`) is keyed
     #: as any other, and served only once its trace is checked. Every other
@@ -1258,7 +1262,7 @@ def _recorded_reads_component(
         else:
             recorded = record.seen.get(digest)
             if recorded is not None:
-                taken = choose(recorded, live, record.writes, ctx.in_notebook)
+                taken = choose(recorded, live, record.writes, ctx.in_notebook, ctx.made_above)
     return taken.component() + held, environment_parts_component(taken.env)
 
 

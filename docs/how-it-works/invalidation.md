@@ -92,7 +92,7 @@ decorator, [Writing cache-safe cells](../known-limitations.md) for notebooks.
       notebook order. One you edited and have not run yet does not.
     - **A global that a called function reads**, even one bound below the
       statement.
-    <!-- claim: cash/notebook/recorded_reads.py:imported_data_component @7e6ef452 -->
+    <!-- claim: cash/notebook/recorded_reads.py:imported_data_component @2f219c6d -->
     - **The data of a local module it reads**, directly or through the
       module's functions and their helpers, a decorated function's body
       and the methods of your classes (`model.predict(2)`): `mylib.K = 7`,

@@ -3220,24 +3220,22 @@ of which hit or column it was taken from.
 
 <span class="md-tag cash-warning-path">notebook</span> <span class="md-tag cash-warning-class">CashWarning</span>
 
-<!-- claim: cash/notebook/upstream/repair_notices.py:settings_changed_above @4e99a42b, cash/notebook/upstream/repair_notices.py:warn_setting_changed_above @0801807c, cash/notebook/upstream/checker.py:UpstreamChecker._warn_settings_changed_above @adc35a21 -->
+<!-- claim: cash/notebook/upstream/repair_notices.py:settings_changed_above @452420aa, cash/notebook/upstream/repair_notices.py:warn_setting_changed_above @0801807c, cash/notebook/upstream/checker.py:UpstreamChecker._warn_settings_changed_above @adc35a21 -->
 **What happened.** A statement the cell builds on read a setting (an
 environment variable, or data on one of your modules) before a statement in
 a cell above it changed that setting: you ran the reader before the setting
-above it, or edited the setting and ran it again. The message names the
-reader, the setting and the statement that changed it, and says which answer
-the cell got. It is said once per reader, setting and cell, and for each of
-the two outcomes below.
+above it, or edited the setting and ran it again. cash re-ran the reader for
+the cell on the new value, as a run from the top reads it. The message names
+the reader, the setting and the statement that changed it. It is said once
+per reader, setting and cell.
 
-**Why it matters.** There are two answers, and which one the cell gets
-depends on whether the reader's result was stored. With `os.environ["M"] =
-"9"` above `os.environ["M"] = "1"` above `x = [mode()]`, the reader run
-before the second setting, and `x.append(5)` below:
-
-- If cash re-runs the reader to rebuild `x`, it reads the new value and the
-  cell gives `[1, 5]`, as a run from the top does.
-- If the reader's result was stored, or the cell builds on the value in
-  memory, the cell gives `[9, 5]`, as a plain kernel does.
+**Why it matters.** The cell gets what a run from the top gives, not what a
+plain kernel clicked in the same order gives. With `os.environ["M"] = "9"`
+above `os.environ["M"] = "1"` above `x = [mode()]`, the reader run before
+the second setting, and `x.append(5)` below, the cell gives `[1, 5]`, as Run
+All does, whether the reader's result was stored or not, and again each time
+you run it. A plain kernel keeps what the reader gave on the old value and
+gives `[9, 5]`.
 
 **What to do.** Run the notebook from the top, or from the cell that changes
 the setting down, so every cell reads it as a run from the top does. See

@@ -95,10 +95,11 @@ def test_without_the_setting_below_the_reader_is_run_again(cash_magics, mock_she
 def test_a_setting_made_above_the_reader_lets_it_run_again(cash_magics, mock_shell):
     """Set by a cell above the reader that ran after it (as an edited
     setting run again does): the value a re-run reads is the one a run from
-    the top reads there, so the repair runs and rebuilds ``x`` with it."""
+    the top reads there, so the repair runs and rebuilds ``x`` with it, on
+    the first run of the last cell and on the next."""
     cells = [SETUP, SET_BELOW, "x = [mode()]", PUSH, "x.append(5)"]
     for at in (0, 2, 1, 3, 4):
         run_cash_cell(cash_magics, cells[at], cells=cells)
-    assert mock_shell.user_ns["x"] == [9, 5]
+    assert mock_shell.user_ns["x"] == [1, 5]
     run_cash_cell(cash_magics, cells[-1], cells=cells)
     assert mock_shell.user_ns["x"] == [1, 5]

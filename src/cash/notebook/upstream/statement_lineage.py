@@ -13,7 +13,7 @@ from __future__ import annotations
 import ast
 import logging
 import types
-from collections import ChainMap
+from collections import ChainMap, Counter
 from collections.abc import Callable, Container, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -316,6 +316,9 @@ class StatementLineage:
         #: magics as IPython runs them. Built when first needed.
         self._notebook_cells: list[str] = []
         self._notebook_statements: str | None = None
+        #: How many top-level statements of the cells have each text, in
+        #: `_statement_form` (``made_above``). Built when first needed.
+        self._statement_counts: Counter[str] | None = None
         #: Lineages the simulation gave a variable that holds a random
         #: generator: one bound by a call that makes one, and each lineage a
         #: draw moved it on to. After a restart the namespace has no
@@ -326,6 +329,11 @@ class StatementLineage:
         #: (``SimulationResult.share_edges``), while a forward simulation
         #: walks; None outside one, where the runtime's own are read.
         self.walk_edges: dict[str, set[str]] | None = None
+        #: The trace of the statements simulated so far
+        #: (``SimulationResult.trace``), while a forward simulation walks:
+        #: what stands above the statement keyed (``made_above``). None
+        #: outside one.
+        self.walk_trace: list | None = None
 
     @property
     def edges(self) -> dict[str, set[str]]:
@@ -392,6 +400,7 @@ class StatementLineage:
         self._notebook_text = "\n".join(notebook_cells)
         self._notebook_cells = list(notebook_cells)
         self._notebook_statements = None
+        self._statement_counts = None
         sources: dict[str, str] = {}
         bound: dict[str, list[str]] = {}
         for code in notebook_cells:
@@ -828,7 +837,34 @@ class StatementLineage:
             virtual_callables=self.callables.by_lineage,
             reads=self.tracking_state.reads,
             in_notebook=self.in_notebook,
+            made_above=self.made_above,
         )
+
+    def made_above(self, code: str) -> bool:
+        """Whether the statement *code* stands above the one the forward
+        simulation keys now: what it changed is what a run from the top
+        reads there (``recorded_reads.choose``)."""
+        trace = self.walk_trace
+        if not trace:
+            return False
+        statement = _statement_form(code)
+        if not statement:
+            return False
+        above = sum(1 for entry in trace if _statement_form(entry.stmt_code) == statement)
+        if not above:
+            return False
+        # The same text at or below the statement keyed too (``m.v =
+        # next(it)`` in a cell above the reader and one below it): which of
+        # them made the change cannot be told, so it is not taken for the
+        # one above.
+        if self._statement_counts is None:
+            counts: Counter[str] = Counter()
+            for cell in self._notebook_cells:
+                tree = parse_cached(self._as_run(cell))
+                for node in tree.body if tree is not None else ():
+                    counts[_statement_form(ast.unparse(node))] += 1
+            self._statement_counts = counts
+        return self._statement_counts[statement] <= above
 
     def in_notebook(self, code: str) -> bool:
         """Whether the statement *code* is written in one of the notebook's
@@ -972,7 +1008,12 @@ class StatementLineage:
                 func_component,
                 module_source_component(function_tracker, value, out, stmt_code, tree)
                 + imported_data_component(
-                    self.tracking_state.reads, stmt_code, out, as_run=False, in_notebook=self.in_notebook
+                    self.tracking_state.reads,
+                    stmt_code,
+                    out,
+                    as_run=False,
+                    in_notebook=self.in_notebook,
+                    made_above=self.made_above,
                 ),
                 changed_module_environment(out, value, stmt_code, environment, virtual_modules or ()),
                 no_cache_value_component(no_cache_values, out),
@@ -1912,3 +1953,11 @@ def _log_lineage_calc(
         file_hash_component[:20] if file_hash_component else "(empty)",
     )
     logger.debug("[LINEAGE_CALC]   => lineages: %s", {v: h[:16] for v, h in lineage_by_out.items()})
+
+
+def _statement_form(code: str) -> str:
+    """*code*, a statement, in one form whichever way it was written (as the
+    runtime keys it, or as a cell holds it): unparsed, markers dropped."""
+    text = strip_markers(code).strip()
+    tree = parse_cached(text) if text else None
+    return text if tree is None else ast.unparse(tree)

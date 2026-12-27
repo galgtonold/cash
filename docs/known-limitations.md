@@ -500,29 +500,27 @@ adds to a module (the registry its first warning creates) is not a setting.
 
 ### A setting on your module or the environment, run out of order
 
-<!-- claim: cash/notebook/cache_key.py:_recorded_reads_component @43b016ab, cash/notebook/recorded_reads.py:choose @515ac169 -->
+<!-- claim: cash/notebook/cache_key.py:_recorded_reads_component @fee7e3c4, cash/notebook/recorded_reads.py:choose @573fca44 -->
 A cell that sets data on one of your modules (`mylib.K = 7`,
 `mylib.CONFIG["k"] = 7`, `mylib.set_k(7)`) or an environment variable
 (`os.environ["MODE"] = "b"`) reaches the statements that read it, in your
 functions too, when they run: run the notebook. A statement is keyed on the
 values it saw when it last ran, so a setting a cell below it makes does not
-reach it. Edit a setting, run it or not, and run only a cell below the
+reach it. Edit a setting without running it, and run only a cell below the
 statements that read it, and cash answers as a plain kernel would, with what
 they read when they ran, not as a top-to-bottom run would. **Fix:** run the
 notebook, or the cells from the edited one down.
 
-<!-- claim: cash/notebook/upstream/repair_notices.py:settings_changed_above @4e99a42b, cash/notebook/upstream/checker.py:UpstreamChecker._warn_settings_changed_above @adc35a21 -->
-cash says so with
-[NOTEBOOK-SETTING-ABOVE](warnings.md#notebook-setting-above)
-when the setting was changed by a statement above the reader that has run
-since the reader ran: you ran the reader before the cell above it, or edited
-the setting and ran it. Then which answer the cell gets depends on whether
-the reader's result was stored. Re-run to rebuild a value the cell changes
-in place, the reader reads the new value, as a top-to-bottom run does;
-restored, or kept in memory, it gives what it read then, as a plain kernel
-does. The warning comes in both cases, and names the reader, the setting and
-the statement that changed it. A setting edited and not run yet has changed
-nothing, and is not warned about.
+<!-- claim: cash/notebook/upstream/repair_notices.py:settings_changed_above @452420aa, cash/notebook/upstream/checker.py:UpstreamChecker._warn_settings_changed_above @adc35a21 -->
+A setting a statement above the reader changed after the reader ran is
+another matter: you ran the reader before the cell above it, or edited the
+setting and ran it. A run from the top reads the new value there, so cash
+re-runs the reader for a cell that builds on it, stored or not, and the cell
+gets what a top-to-bottom run gives, not what a plain kernel gives. cash
+says so with
+[NOTEBOOK-SETTING-ABOVE](warnings.md#notebook-setting-above), which names
+the reader, the setting and the statement that changed it. A setting edited
+and not run yet has changed nothing, and is not warned about.
 
 <!-- claim: cash/notebook/upstream/reexecution_planner.py:ReexecutionPlanner._reads_a_setting_changed_since @76861b13 -->
 The same holds when a cell you run on its own changes in place a value a

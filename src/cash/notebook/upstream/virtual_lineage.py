@@ -737,11 +737,14 @@ class VirtualLineage:
         if sim.share_edges is None:
             sim.share_edges = copy_edges(self.tracking_state.derivation_edges)
         outer = self.statements.walk_edges
+        outer_trace = self.statements.walk_trace
         self.statements.walk_edges = sim.share_edges
+        self.statements.walk_trace = sim.trace
         try:
             self._simulate_one_node(sim, i, node, cell_stmt_occurrence_counts, cell_file_deps, raw_cell)
         finally:
             self.statements.walk_edges = outer
+            self.statements.walk_trace = outer_trace
 
     def _simulate_one_node(
         self,

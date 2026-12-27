@@ -144,10 +144,10 @@ def settings_changed_above(
     Only on evidence: the last change the runtime saw to what the statement
     read (``ReadRecord.writes``) left another value than the one it read
     (``ReadRecord.read_by_code``), and the statement that made it stands
-    above the reader. A run from the top reads the new value there; the
-    reader's stored result, or the cell's built on it, holds the old one,
-    and a re-run reads the new. Which the cell gets depends on whether
-    those results were stored. Cheap: one dict lookup per statement of the
+    above the reader. A run from the top reads the new value there, and so
+    does the simulation's key of the reader (``recorded_reads.choose``), so
+    the repair re-runs it for the cell: the cell gets the Run All answer, not
+    what a plain kernel kept. Cheap: one dict lookup per statement of the
     trace, and nothing hashed."""
     if record is None or not record.read_by_code or not record.writes or not trace:
         return []
