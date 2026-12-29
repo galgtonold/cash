@@ -85,7 +85,7 @@ Databases and APIs have no file to check. Three ways to handle them:
 
     @cash.cache(ttl=3600)   # refresh hourly
     def fetch_exchange_rates():
-        return requests.get("https://api.exchangerate.host/latest").json()
+        return requests.get("https://allratestoday.com/api/compat/exchangerate-host/latest").json()
     ```
 
 ## Backfills
