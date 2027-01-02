@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from ... import rewrite_in_place
 from ..._user_attrs import attribute_or
 from ...analysis.ast_util import walk_tree
+from ...analysis.callee_effects import source_free_changes
 from ...analysis.mutation_effects import (
     calls_through_bound_methods,
     control_structure_mutations,
@@ -31,10 +32,13 @@ from ...analysis.mutation_effects import (
 )
 from ...control_markers import strip_markers
 from ...diagnostics import log_diagnostic, warn_diagnostic
-from ...exceptions import CashCacheIneffectiveWarning
+from ...exceptions import SOURCE_RETRIEVAL_ERRORS, CashCacheIneffectiveWarning
+from ...install_paths import is_user_code_file
+from ...source_reading import own_source
 from ...value_hash import costly_after
 from ...value_types import BUILTIN_NAMES
 from ..cache_key import statement_source_hash
+from ..call_effects import closure_cells
 from ..call_key import changes_its_closure
 from ..callee_reach import (
     CWD,
@@ -61,7 +65,7 @@ if TYPE_CHECKING:
     from .records import StatementRecords
     from .run import StatementRun
 
-__all__ = ["MutationRouting", "functions_in"]
+__all__ = ["MutationRouting", "closure_held_changes", "functions_in"]
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +149,19 @@ class MutationRouting:
                 run,
                 f"Callee changes its closure: {', '.join(sorted(closure_writers))} "
                 "(statement re-executes, call still cached)",
+            )
+        # One whose closure holds a notebook object it changes: ``put = mk(bag)``
+        # with ``mk`` returning ``lambda x: grow(b, x)``, then ``put(3)``
+        # changes ``bag``. Stored, it was a call that changes nothing: a
+        # hit skipped the append, and the cell reading ``bag`` was served
+        # the list without it.
+        held = closure_held_changes(run.tree, self.shell.user_ns)
+        if held and not is_control_body(run.code):
+            run.outputs = run.outputs | held
+        if held:
+            _skip(
+                run,
+                f"Callee changes what its closure holds: {', '.join(sorted(held))} (statement re-executes)",
             )
         # The same for one that sets state on a local module: `mylib.add(5)`
         # bumping the module's counter, `mylib.K = slow()`. The module is no
@@ -817,6 +834,50 @@ def _global_names(code: types.CodeType) -> set[str]:
         if isinstance(const, types.CodeType):
             names |= _global_names(const)
     return names
+
+
+def closure_held_changes(tree: ast.AST | None, user_ns: Mapping[str, Any]) -> set[str]:
+    """The variables of *user_ns* bound to an object that a function *tree*
+    calls by name changes through its closure: in place, or by handing it
+    to a function of the user's that changes it (`source_free_changes`).
+    ``put = mk(bag)``, with ``mk`` returning ``lambda x: grow(b, x)``:
+    ``put(3)`` changes ``bag``, held in ``put``'s cell ``b``. The call's
+    text names only ``put``."""
+    held: list[Any] = []
+    for name in _called_when_run(tree):
+        for fn in functions_in(user_ns.get(name)):
+            cells = closure_cells(fn)
+            if not cells or not is_user_code_file(fn.__code__.co_filename):
+                continue
+            try:
+                source = own_source(fn)
+            except SOURCE_RETRIEVAL_ERRORS:
+                continue
+            scope = fn.__globals__
+            try:
+                changed = source_free_changes(source, lambda callee, scope=scope: live_function_source(callee, scope))
+            except Exception:  # fails closed: unknown, so each object its closure holds is taken as changed
+                logger.debug("could not read what %s changes of its closure", name, exc_info=True)
+                changed = set(cells)
+            for cell_name in changed & cells.keys():
+                try:
+                    value = cells[cell_name].cell_contents
+                except ValueError:  # an empty cell
+                    continue
+                if type(value) not in _UNCHANGING_CELLS:
+                    held.append(value)
+    if not held:
+        return set()
+    ids = {id(value) for value in held}
+    return {
+        name
+        for name, value in list(user_ns.items())
+        if id(value) in ids and not name.startswith("_") and name not in ("In", "Out")
+    }
+
+
+#: What a cell can hold that no call changes in place.
+_UNCHANGING_CELLS = frozenset({int, float, complex, str, bytes, bool, type(None), tuple, frozenset})
 
 
 def sharing_a_cell(writers: set[str], user_ns: Mapping[str, Any]) -> set[str]:

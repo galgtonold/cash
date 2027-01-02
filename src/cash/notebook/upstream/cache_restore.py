@@ -234,6 +234,20 @@ class CacheRestorer:
                 holders = metadata.get("holders") or {}
                 variables_to_restore = cached_data.get("variables", {})
                 present = present_holders(holders, self.shell.user_ns)
+                unbound_inputs = sorted((set(holders) - set(present)) & set(inputs or ()))
+                if unbound_inputs:
+                    # The statement reads the variable it shares an object
+                    # with, so a statement above binds it first: restored
+                    # here, before the scan reaches that one, the outputs
+                    # would hold a copy of their own, and the variable
+                    # another (``put = partial(push, bag)`` restored before
+                    # ``bag = [1]``: ``put(3)`` below left ``bag`` as it
+                    # was). Scheduled, it is restored at its place, where
+                    # the variable is bound and kept with the outputs.
+                    logger.debug(
+                        "[UPSTREAM] Restore failed: %s, which the outputs hold, is not bound yet", unbound_inputs
+                    )
+                    return set(), _perf_counter() - start_time, 0.0
                 if len(present) < len(holders):
                     # Not bound now, so holding nothing (`present_holders`).
                     variables_to_restore = {

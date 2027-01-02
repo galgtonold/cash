@@ -17,7 +17,7 @@ from cash.builtin_calls import HOLD_NOTHING_HANDED
 
 from ..exceptions import SOURCE_RETRIEVAL_ERRORS
 from .analysis_budget import check_analysis_budget
-from .ast_util import CallScope, called_names, handed_names, plain_statement, walk_tree
+from .ast_util import CallScope, called_names, handed_names, parse_cached, plain_statement, walk_tree
 from .mutations import MUTATING_METHODS, MutationVisitor, iter_store_targets
 from .scope_model import scope_model
 
@@ -49,6 +49,9 @@ __all__ = [
     "reduce_free_mutations",
     "factory_body_scope",
     "stateful_closure_vars",
+    "bound_lambda_def",
+    "closure_call_changes",
+    "source_free_changes",
 ]
 
 
@@ -603,6 +606,11 @@ def function_arg_mutations(tree: ast.Module | None, resolve_source) -> frozenset
     for func_name, positional, keywords in call_arg_targets(tree):
         fdef = resolve_function_def(func_name, resolve_source)
         if fdef is None:
+            # ``put = lambda b, x: b.append(x)``: a lambda's source is the
+            # line binding it, read as the ``def`` it stands for.
+            source = resolve_source(func_name) if func_name.isidentifier() else None
+            fdef = bound_lambda_def(source) if source else None
+        if fdef is None:
             continue
         mutated_params = params_mutated_in_function(fdef, resolve_source, frozenset({func_name}))
         if not mutated_params:
@@ -622,6 +630,107 @@ def function_arg_mutations(tree: ast.Module | None, resolve_source) -> frozenset
             if any(param not in passed for param in _mutable_default_params(fdef) & mutated_params):
                 out.add(func_name)
     return frozenset(out)
+
+
+@functools.lru_cache(maxsize=4096)
+def bound_lambda_def(source: str) -> ast.FunctionDef | None:
+    """The ``def`` the statement *source* stands for when it binds a lambda
+    to a name (``put = lambda x: bag.append(x)`` as ``def put(x): return
+    bag.append(x)``), else None. A lambda's source, as ``inspect`` and the
+    notebook's text give it, is that line: read as a ``def``, what it does to
+    what it is handed is read as a function's is. Memoised; only read."""
+    try:
+        parsed = ast.parse(textwrap.dedent(source))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(parsed.body) != 1:
+        return None
+    node = parsed.body[0]
+    if not (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Lambda)
+    ):
+        return None
+    fdef = ast.FunctionDef(
+        name=node.targets[0].id,
+        args=node.value.args,
+        body=[ast.Return(node.value.body)],
+        decorator_list=[],
+        returns=None,
+        type_params=[],
+    )
+    return ast.fix_missing_locations(ast.copy_location(fdef, node))
+
+
+def closure_call_changes(call_source: str, resolve_source) -> frozenset[str]:
+    """What a call of the function the factory call *call_source* returned
+    changes: ``put = mk(bag)`` with ``def mk(b): return lambda x:
+    b.append(x)``, then ``put(3)``, changes ``bag``.
+
+    The functions and lambdas the factory defines are read for what they
+    change of the factory's parameters, in place or by handing one to a
+    function of the user's that changes it (`function_arg_mutations`), each
+    mapped back to the variables the call hands it (`argument_roots`), and
+    for the globals they change, themselves or through what they call
+    (`callee_global_mutations`). Empty when *call_source* is no call of a
+    name *resolve_source* gives a ``def`` for."""
+    parsed = parse_cached(call_source)
+    if parsed is None or len(parsed.body) != 1 or not isinstance(parsed.body[0], ast.Expr):
+        return frozenset()
+    call = parsed.body[0].value
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+        return frozenset()
+    factory = resolve_function_def(call.func.id, resolve_source)
+    if factory is None:
+        return frozenset()
+    params = all_param_names(factory)
+    local = scope_locals(factory)
+    changed: set[str] = set()
+    for node in walk_tree(factory):
+        if node is not factory and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            changed |= _free_changes(node, resolve_source)
+    out = set(changed - local)
+    by_position = positional_param_names(factory)
+    for i, arg in enumerate(call.args):
+        if isinstance(arg, ast.Starred):
+            # Past a ``*args`` the positions are unknown: each parameter may be it.
+            if changed & params:
+                out |= argument_roots(arg, {})
+            continue
+        param = by_position[i] if i < len(by_position) else (factory.args.vararg.arg if factory.args.vararg else None)
+        if param in changed:
+            out |= argument_roots(arg, {})
+    for kw in call.keywords:
+        param = kw.arg if kw.arg in params else (factory.args.kwarg.arg if factory.args.kwarg else None)
+        if param in changed or (kw.arg is None and changed & params):
+            out |= argument_roots(kw.value, {})
+    return frozenset(out)
+
+
+def source_free_changes(source: str, resolve_source) -> frozenset[str]:
+    """The free names a call of the function *source* defines changes: in
+    place, or by handing one to a function of the user's that changes it,
+    or in a function it calls (`_free_changes`). For a lambda's source (the
+    line it is on), what the lambdas there change. A closure's free names
+    are its cells: ``lambda x: grow(b, x)`` changes ``b``."""
+    found: set[str] = set()
+    for node in _helper_nodes(source):
+        found |= _free_changes(node, resolve_source)
+    return frozenset(found)
+
+
+def _free_changes(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, resolve_source) -> set[str]:
+    """The free names a call of *node* changes: in place
+    (`free_vars_mutated_in_function`), by handing one to a function of the
+    user's that changes that parameter (`function_arg_mutations`), and the
+    globals the functions it calls change (`callee_global_mutations`)."""
+    body = ast.Module(body=list(node.body) if isinstance(node.body, list) else [ast.Expr(node.body)], type_ignores=[])
+    changed = set(free_vars_mutated_in_function(node))
+    changed |= function_arg_mutations(body, resolve_source)
+    changed |= callee_global_mutations(body, resolve_source)
+    return changed - scope_locals(node)
 
 
 def _mutable_default_params(fdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
@@ -909,10 +1018,18 @@ def source_called_names(source: str) -> frozenset[str]:
 
     A name the function binds itself (a parameter, a local) is not a call to
     another module-level function, so it is left out.
+
+    For a lambda's source, the line it is on (``put = lambda x: grow(x)``),
+    what the lambdas there call, as :func:`source_global_mutations` reads
+    what they change: else ``grow`` appending to a global was not followed,
+    and ``put(3)`` was taken for a call that changes nothing.
     """
     node = parse_function_source(source)
     if node is None:
-        return frozenset()
+        found: set[str] = set()
+        for fn in _helper_nodes(source):
+            found |= (called_names(fn) | handed_names(fn)) - scope_locals(fn)
+        return frozenset(found)
     run = called_function(node)
     return (called_names(run) | handed_names(run)) - scope_locals(node)
 

@@ -293,6 +293,11 @@ that holds the function (`add = LOG.append` then `add(v)`, a
 cash keeps, for each statement, which variables a run of it changed, for
 its last 16 runs with different inputs. A statement edited to such a call
 and not run before the restart has no such record: run the notebook once.
+A lambda bound to a name (`put = lambda x: bag.append(x)`) and a function
+that one of the notebook's functions returned (`put = mk(bag)`, with `mk`
+returning a lambda or a `def` that changes what `mk` was handed) are read
+from the notebook's text instead, so `put(3)` runs first in a fresh kernel
+too.
 
 A change to a variable inside one of your modules that the notebook does not
 import is not seen: a function that imports the module itself and writes to it
@@ -479,7 +484,7 @@ function a function that calls what it is given (`map(lambda f: f(3), fns)`,
 
 ### Setting state on one of your modules
 
-<!-- claim: cash/notebook/statement/mutation_routing.py:MutationRouting.route @6e1d1630, cash/notebook/callee_reach.py:module_state_writes @dc5f24be, cash/notebook/call_unit.py:_rebound_unwatched @2d452d22 -->
+<!-- claim: cash/notebook/statement/mutation_routing.py:MutationRouting.route @3ee95e76, cash/notebook/callee_reach.py:module_state_writes @dc5f24be, cash/notebook/call_unit.py:_rebound_unwatched @2d452d22 -->
 A statement that sets state on one of your modules runs every time, so that
 after a restart, or an edit of the module's file, the module holds what a
 top-to-bottom run leaves in it. That covers `mylib.K = slow()`,
