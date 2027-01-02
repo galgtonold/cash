@@ -610,7 +610,8 @@ class FileDeps:
             code="CACHE-MEMO-UNFILLED",
             fix=f"put @cash.cache on {first} in place of the functools memo: it keys on the globals it "
             f"reads, so its answer is the same whether or not a call above it was a hit.",
-            short=f"@cash.cache on {func_name}: a hit skipped the body, so it did not fill the functools memo {first!r}",
+            short=f"@cash.cache on {func_name}: a hit skipped the body, so it did not fill the functools memo "
+            f"{first!r}; this matters only if a global {first!r} reads changes later in this run",
         )
 
     def credit_remembered_reads(self, func_name: str, tracker: Any, args: tuple, kwargs: dict) -> None:
@@ -855,15 +856,45 @@ class FileDeps:
 
 def _reads_a_global(memo: Any) -> bool:
     """Whether the function under the ``lru_cache`` *memo* reads a name of
-    its module other than a module or the memo itself, or a closure
-    variable: what can give a filled memo and an empty one different
-    answers. ``return x + BASE`` does; ``return x * x`` and ``return
-    np.sqrt(x)`` do not."""
+    its module that holds data, or a closure variable: what can give a
+    filled memo and an empty one different answers once it is rebound.
+    ``return x + BASE`` does; ``return x * x``, ``return sqrt(x)`` (``from
+    math import sqrt``), ``return np.sqrt(x)`` and ``return Point(x)`` do
+    not: a name bound to a module, a class or another callable is left
+    out. A function of the same module it calls is looked through, so
+    ``return helper(x)`` does when ``helper`` reads ``BASE``."""
     fn = plain_getattr(memo, "__wrapped__", None)
     code = plain_getattr(fn, "__code__", None)
     globals_ = plain_getattr(fn, "__globals__", None)
     if not isinstance(code, types.CodeType) or not isinstance(globals_, dict):
         return False
+    if code.co_freevars:
+        return True
+    seen = {id(code)}
+    stack = [code]
+    while stack:
+        scope = stack.pop()
+        for name in scope.co_names:
+            if name not in globals_:
+                continue
+            value = globals_[name]
+            if type(value) is types.FunctionType:
+                # A helper of the module: what it reads, the memo reads.
+                helper = value.__code__
+                if value.__globals__ is globals_ and id(helper) not in seen:
+                    if helper.co_freevars:
+                        return True
+                    seen.add(id(helper))
+                    stack.append(helper)
+                continue
+            if isinstance(value, (type, types.ModuleType)) or callable(value):
+                continue
+            return True
+        for const in scope.co_consts:
+            if isinstance(const, types.CodeType) and id(const) not in seen:
+                seen.add(id(const))
+                stack.append(const)
+    return False
     if code.co_freevars:
         return True
     stack = [code]

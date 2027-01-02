@@ -166,7 +166,7 @@ Caching happened, or refused to, and it is worth saying. Every code here starts 
 | [CACHE-IF-BYPASSED](#cache-if-bypassed) | decorator | a chunked result was stored without running `cache_if` |
 | [CACHE-IF-RAISED](#cache-if-raised) | decorator | the `cache_if` predicate raised |
 | [CACHE-LOOP-GROWTH](#cache-loop-growth) | notebook | a loop stores every state of a growing value |
-| [CACHE-MEMO-UNFILLED](#cache-memo-unfilled) | decorator | a hit skipped the body, so a `functools.lru_cache` memo it calls was not filled |
+| [CACHE-MEMO-UNFILLED](#cache-memo-unfilled) | decorator | a hit skipped the body, so a `functools.lru_cache` memo it calls was not filled; matters only if a global the memo reads changes later |
 | [CACHE-NET-LOSS](#cache-net-loss) | decorator | caching this function costs more time than it saves |
 | [CACHE-NONDETERMINISTIC](#cache-nondeterministic) | decorator | computed again, a result differs from the one stored before |
 | [CACHE-NOT-WORTH-BYTES](#cache-not-worth-bytes) | notebook | a big, cheap value was not written to disk |
@@ -561,20 +561,26 @@ stopped. A new kernel re-runs the loop from where storing stopped.
 
 <span class="md-tag cash-warning-path">decorator</span> <span class="md-tag cash-warning-class">CashWarning</span>
 
-<!-- claim: cash/decorator/file_deps.py:FileDeps.warn_memos_left_unfilled @f2fabc5c, cash/decorator/file_deps.py:_reads_a_global @6943635e -->
+<!-- claim: cash/decorator/file_deps.py:FileDeps.warn_memos_left_unfilled @f60e3a68, cash/decorator/file_deps.py:_reads_a_global @82c1c3bd -->
 **What happened.** A call of a cached function was a hit, so its body did
 not run, and neither did the call of a `functools.lru_cache` (or
 `functools.cache`) function the body makes. That memo was not filled for
 this call. The message names the cached function and the memo. It is said
 on the first hit of the function in a process where its body has not run,
-and only for a memo whose code reads a global of its module or a closure
-variable.
+and only for a memo whose code reads a global of its module that holds data
+(`BASE = 6`), directly or through a function of the same module it calls, or
+a closure variable. A name bound to a function, a class, a module or another
+callable (`sqrt` from `from math import sqrt`, a helper, `Point`) is not
+counted, so a helper redefined later in the run is not warned about.
 
 **Why it matters.** Run without cash, the body fills the memo, and a later
 call of the memo with the same arguments returns the answer it kept, even
 after a global it reads was rebound. After the hit the memo is empty, so
 that later call computes from the globals as they are then: the program
-prints the newer value where plain Python prints the older one.
+prints the newer value where plain Python prints the older one. This matters
+only if a global the memo reads changes later in this run: cash cannot know
+at the hit whether one will, so the warning is said for a data global that
+is never rebound too.
 
 ```python
 import functools
