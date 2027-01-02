@@ -28,6 +28,7 @@ from ...analysis.mutation_effects import (
     static_value,
 )
 from ...analysis.mutations import consumed_input_names
+from ...analysis.namespace_effects import bare_call_arguments, users_callee
 from ...tracking.randomness import rng_carrier_kind
 from .._trace import trace_event
 from ..cache_key import statement_source_hash
@@ -2530,6 +2531,7 @@ def redraw_check(
     draws_if_stream: Mapping[str, tuple[frozenset[str], bool]],
     user_ns: Mapping[str, Any],
     inputs_of_draws: Mapping[str, frozenset[str]] | None = None,
+    recorded: Callable[[str], Iterable[str] | None] | None = None,
 ) -> Callable[[str], bool]:
     """For the replay: whether a statement of the plan runs. One the plan
     added only for a name it could not see (`_redraw_remade_streams`) runs
@@ -2541,7 +2543,11 @@ def redraw_check(
     module itself. That one waits, as a run of the cell alone leaves it out
     when no draw turns out to need it (``box = Box(lib.note(1))`` above ``b
     = 1``, ``box.items.append(b)`` drawing from ``b`` only if it is a
-    stream), and a draw that then runs without it is refused."""
+    stream), and a draw that then runs without it is refused.
+
+    A draw also runs when it hands the name to a library call whose effect
+    on it nothing decides (`_handed_to_an_undecided_call`): *recorded* gives
+    what the runtime saw a statement change (None before it has run)."""
     held_back: set[str] = set()
 
     def should_run(stmt_code: str) -> bool:
@@ -2549,12 +2555,12 @@ def redraw_check(
         made_for = (inputs_of_draws or {}).get(stmt_code)
         if found is None and made_for is None:
             return True
-        if found is not None and _draw_runs(stmt_code, found, user_ns, refuse=True):
+        if found is not None and _draw_runs(stmt_code, found, user_ns, refuse=True, recorded=recorded):
             waited = sorted(code for code in held_back if stmt_code in (inputs_of_draws or {}).get(code, ()))
             if waited:
                 raise _held_back_gap(stmt_code, waited[0])
             return True
-        answers = [_draw_told(draw, draws_if_stream.get(draw), user_ns) for draw in sorted(made_for or ())]
+        answers = [_draw_told(draw, draws_if_stream.get(draw), user_ns, recorded) for draw in sorted(made_for or ())]
         if any(answers):
             return True
         if None not in answers:
@@ -2592,7 +2598,14 @@ def _held_back_gap(stmt_code: str, producer_code: str) -> UpstreamRepairGap:
     )
 
 
-def _draw_runs(stmt_code: str, found: tuple[frozenset[str], bool], user_ns: Mapping[str, Any], *, refuse: bool) -> bool:
+def _draw_runs(
+    stmt_code: str,
+    found: tuple[frozenset[str], bool],
+    user_ns: Mapping[str, Any],
+    *,
+    refuse: bool,
+    recorded: Callable[[str], Iterable[str] | None] | None = None,
+) -> bool:
     """Whether the draw *stmt_code* runs now (`redraw_check`); with *refuse*,
     the gap is raised for one that would and cannot be run again."""
     names, refused = found
@@ -2600,11 +2613,47 @@ def _draw_runs(stmt_code: str, found: tuple[frozenset[str], bool], user_ns: Mapp
     streams = sorted(
         name
         for name in names
-        if name in changed or _moved_by_reading(user_ns.get(name)) or _changed_by_its_calls(stmt_code, name, user_ns)
+        if name in changed
+        or _moved_by_reading(user_ns.get(name))
+        or _changed_by_its_calls(stmt_code, name, user_ns)
+        or _handed_to_an_undecided_call(stmt_code, name, user_ns, recorded)
     )
     if streams and refused and refuse:
         raise _redraw_gap(stmt_code, streams[0])
     return bool(streams)
+
+
+def _handed_to_an_undecided_call(
+    stmt_code: str,
+    name: str,
+    user_ns: Mapping[str, Any],
+    recorded: Callable[[str], Iterable[str] | None] | None,
+) -> bool:
+    """Whether *stmt_code* hands *name* straight to a library call whose
+    result it drops and whose effect on it nothing decides: no rule says
+    the call only reads (`bare_call_arguments`), and the runtime has not
+    yet seen the statement run (*recorded*), or saw it change *name*.
+    ``struct.pack_into('>I', buf, 0, 7)`` writes into ``buf``: left out of
+    a cell run alone, ``buf`` read below held its zeros where Run All gives
+    the packed bytes. A function of the user's is read instead
+    (`_changed_by_its_calls`)."""
+    tree = parse_cached(textwrap.dedent(stmt_code))
+    if tree is None:
+        return False
+    namespace = dict(user_ns)
+    handed = False
+    for node in tree.body:
+        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
+            continue
+        if users_callee(node.value.func, namespace):
+            continue
+        if name in bare_call_arguments(ast.Module(body=[node], type_ignores=[]), namespace):
+            handed = True
+            break
+    if not handed:
+        return False
+    verdict = recorded(stmt_code) if recorded is not None else None
+    return verdict is None or name in set(verdict)
 
 
 #: How many methods `_changes_self_through_its_methods` follows through ``self.m()``.
@@ -2826,7 +2875,12 @@ def _function_source(fn: types.FunctionType) -> str | None:
     return live_function_source("fn", {"fn": fn})
 
 
-def _draw_told(stmt_code: str, found: tuple[frozenset[str], bool] | None, user_ns: Mapping[str, Any]) -> bool | None:
+def _draw_told(
+    stmt_code: str,
+    found: tuple[frozenset[str], bool] | None,
+    user_ns: Mapping[str, Any],
+    recorded: Callable[[str], Iterable[str] | None] | None = None,
+) -> bool | None:
     """Whether the draw *stmt_code* may run, asked before it comes: not when
     what it draws from is made by now and moves not as it is read, and, for
     a module, every name it reads is made (``f`` of ``a = f(8)``) and its
@@ -2848,7 +2902,7 @@ def _draw_told(stmt_code: str, found: tuple[frozenset[str], bool] | None, user_n
             return True
         if any(root not in user_ns and not has_attribute(builtins, root) for root in roots):
             return None
-    return _draw_runs(stmt_code, found, user_ns, refuse=False)
+    return _draw_runs(stmt_code, found, user_ns, refuse=False, recorded=recorded)
 
 
 def _callee_roots(stmt_code: str) -> set[str]:

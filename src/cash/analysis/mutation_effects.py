@@ -40,6 +40,7 @@ from ..value_types import BUILTIN_NAMES
 from .aliases import aliased_sources
 from .analysis_budget import ANALYSIS_BUDGET_REASON, AnalysisBudgetExceeded, no_analysis_budget
 from .annotations import extract_annotations_for_statements
+from .argument_writers import written_arguments
 from .ast_util import called_names, copy_tree, parse_cached, walk_tree
 from .cacheability import analyze_statement
 from .cacheability_decision import analysis_failed, receiver_is_identity_coupled
@@ -2136,8 +2137,9 @@ class ReceiverClasses:
     #: Changed in place: a known mutator, a draw on a Figure/Axes, a fit, a
     #: module setting, or a name the recorded verdict lists.
     mutated: frozenset[str] = frozenset()
-    #: Method receivers no rule decides and no verdict covers. The runtime
-    #: observes or assumes them; the simulation assumes they change.
+    #: Method receivers no rule decides and no verdict covers, and what is
+    #: handed as the argument a library function changes (`written_arguments`).
+    #: The runtime observes or assumes them; the simulation assumes they change.
     unknown_receivers: frozenset[str] = frozenset()
     #: Call arguments no verdict covers. The runtime fingerprints them;
     #: the simulation leaves them alone, since treating every ``print(df)``
@@ -2233,6 +2235,7 @@ def classify_receivers(
     *,
     arguments: Iterable[str],
     virtual_modules: Iterable[str] = (),
+    imported: Mapping[str, str] | None = None,
 ) -> ReceiverClasses:
     """Decide which receivers and arguments of *tree*'s calls change in place.
 
@@ -2244,6 +2247,16 @@ def classify_receivers(
     call arguments the engine considers (see ``call_arguments``).
     A module is never a receiver: ``pd.set_option(...)`` is a module
     function call, counted only as a change to a setting the module keeps.
+
+    A name handed as the argument a library function is documented to
+    change (``heapq.heappush(heap, 3)``, ``x = heapq.heappop(heap)``,
+    ``np.copyto(a, b)``, `written_arguments`) is decided as an undecided
+    receiver is, whether or not the call's result is kept: watched by the
+    runtime, taken as changed by the simulation until a verdict says. As an
+    argument, with no verdict yet (a fresh kernel), it was taken as
+    unchanged, and a cell run alone left the push out. *imported* names the
+    modules the notebook's imports bind, for the simulation, which holds
+    none of them after a restart.
     """
     calls = top_level_calls(tree)
     candidates = calls.method_calls
@@ -2251,10 +2264,15 @@ def classify_receivers(
     # so it is not a bare-``Expr`` candidate; it must not hit the early return.
     assigned = calls.assigned_method_calls
     drawn_args = _drawn_on(calls, namespace)
-    args = frozenset(arguments) - drawn_args
+    written = frozenset(
+        name
+        for name in written_arguments(tree, namespace, imported)
+        if not is_module_name(name, namespace, virtual_modules)
+    )
+    args = frozenset(arguments) - drawn_args - written
     tier1 = calls.mutation_receivers
     changed = calls.changed_receivers
-    if not candidates and not assigned and not drawn_args and not args and not changed:
+    if not candidates and not assigned and not drawn_args and not args and not changed and not written:
         return ReceiverClasses()
     inner = calls.inner_methods
     settings = calls.setting_receivers
@@ -2319,6 +2337,14 @@ def classify_receivers(
     # df['label']`` changes its receiver all the same.
     mutated |= {base for base in changed if not is_module_name(base, namespace, virtual_modules)}
     mutated |= drawn_args
+    # Handed as the argument a library function changes: decided as a
+    # receiver no rule decides is. Before a verdict, the runtime watches it
+    # (``np.copyto(a, src)`` with ``src`` equal to ``a`` changes nothing) and
+    # the simulation takes it as changed; after, the verdict says.
+    if verdict is None:
+        unknown |= written
+    else:
+        mutated |= {name for name in written if name in verdict}
     if verdict is None:
         unknown_args = args
     else:
