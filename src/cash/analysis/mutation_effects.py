@@ -103,6 +103,8 @@ __all__ = [
     "bound_partial",
     "calls_through_bound_methods",
     "cell_bound_methods",
+    "cell_closure_factories",
+    "cell_lambdas",
     "cell_effects",
     "captured_call_receiver_names",
     "captured_call_receivers",
@@ -265,6 +267,51 @@ def cell_bound_methods(code: str) -> tuple[tuple[str, str], ...]:
             found.append((node.targets[0].id, ast.unparse(node.value)))
         except (ValueError, AttributeError):
             continue
+    return tuple(found)
+
+
+@functools.lru_cache(maxsize=8192)
+def cell_lambdas(code: str) -> tuple[tuple[str, str], ...]:
+    """``(name, source)`` of each top-level ``name = lambda ...`` in the cell
+    *code*, in order, the source the statement's, as ``inspect`` gives a
+    lambda's: the line binding it. A call of such a name runs the lambda,
+    read as the ``def`` it stands for (`bound_lambda_def`)."""
+    tree = parse_cell_source(code)
+    found = []
+    for node in tree.body if tree is not None else ():
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Lambda)
+        ):
+            try:
+                found.append((node.targets[0].id, ast.unparse(node)))
+            except (ValueError, AttributeError):
+                continue
+    return tuple(found)
+
+
+@functools.lru_cache(maxsize=8192)
+def cell_closure_factories(code: str) -> tuple[tuple[str, str], ...]:
+    """``(name, call)`` of each top-level ``name = factory(...)`` in the cell
+    *code*, in order, the call as its source: called, such a name may run a
+    function the factory made, changing what the factory was handed
+    (`closure_call_changes`)."""
+    tree = parse_cell_source(code)
+    found = []
+    for node in tree.body if tree is not None else ():
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+        ):
+            try:
+                found.append((node.targets[0].id, ast.unparse(node.value)))
+            except (ValueError, AttributeError):
+                continue
     return tuple(found)
 
 

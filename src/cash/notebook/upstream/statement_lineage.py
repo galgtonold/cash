@@ -21,7 +21,7 @@ from cash._user_attrs import attribute_or, instance_of
 
 from ..._clock import perf_counter as _perf_counter
 from ...analysis.ast_util import parse_cached, walk_tree
-from ...analysis.callee_effects import function_arg_mutations
+from ...analysis.callee_effects import closure_call_changes, function_arg_mutations
 from ...analysis.code_analyzer import CodeAnalyzer, clean_cell_source, parse_cell_source
 from ...analysis.mutation_effects import (
     WATCHED_STRUCTURES,
@@ -31,7 +31,9 @@ from ...analysis.mutation_effects import (
     calls_through_bound_methods,
     captured_call_receiver_names,
     cell_bound_methods,
+    cell_closure_factories,
     cell_definitions,
+    cell_lambdas,
     classify_receivers,
     comprehension_watch_candidates,
     is_module_name,
@@ -110,7 +112,7 @@ from ..statement.derivation_edges import (
     static_share_edges,
 )
 from ..statement.lineage import rewritten_by_the_notebook_since
-from ..statement.mutation_routing import callees_changing_their_closure, sharing_a_cell
+from ..statement.mutation_routing import callees_changing_their_closure, closure_held_changes, sharing_a_cell
 from ..tracking_state import TrackingState
 from .cache_probe import CacheProbe
 from .simulated_callables import SimulatedCallables
@@ -306,6 +308,9 @@ class StatementLineage:
         #: receiver.method`` across the notebook's cells, in order (see
         #: ``set_notebook_functions``).
         self._notebook_bound_methods: dict[str, list[str]] = {}
+        #: ``{name: [call, ...]}`` of each top-level ``name = factory(...)``
+        #: across the notebook's cells, in order (see ``set_notebook_functions``).
+        self._notebook_factory_calls: dict[str, list[str]] = {}
         #: The names of ``_notebook_bound_methods`` no statement of the
         #: notebook binds but the one there (see ``set_notebook_functions``).
         self._bound_once: frozenset[str] = frozenset()
@@ -403,12 +408,19 @@ class StatementLineage:
         self._statement_counts = None
         sources: dict[str, str] = {}
         bound: dict[str, list[str]] = {}
+        made: dict[str, list[str]] = {}
         for code in notebook_cells:
             sources.update(cell_definitions(code, (ast.FunctionDef, ast.AsyncFunctionDef)))
+            # A lambda bound to a name, as its source: the line binding it,
+            # as ``inspect`` gives the runtime a lambda's.
+            sources.update(cell_lambdas(code))
             for name, attribute in cell_bound_methods(code):
                 bound.setdefault(name, []).append(attribute)
+            for name, call in cell_closure_factories(code):
+                made.setdefault(name, []).append(call)
         self._notebook_functions = sources
         self._notebook_bound_methods = bound
+        self._notebook_factory_calls = made
         self._bound_once = _bound_once(notebook_cells, {name for name, found in bound.items() if len(found) == 1})
 
     @property
@@ -648,6 +660,51 @@ class StatementLineage:
             name for name in handed if is_module_name(name, self.shell.user_ns, virtual_modules or ())
         }
 
+    def _closure_call_changes(
+        self, tree: ast.Module, virtual_modules: set[str] | None, bound_above: Mapping[str, str] | None
+    ) -> set[str]:
+        """The variables *tree* changes by calling a function a factory of
+        the notebook's made: ``put(3)`` below ``put = mk(bag)``, with ``mk``
+        returning ``lambda x: b.append(x)``, changes ``bag``. The call's text
+        names only ``put``, and after a restart, or in a fresh kernel, there
+        is no function to ask what it holds; the runtime sees ``bag`` change
+        as it runs (`EffectsRecord`). Read from every ``put = ...(...)`` of
+        the notebook: which one the name holds here is not known, and a
+        call taken to change what it does not costs a run, never a value
+        (`closure_call_changes`)."""
+        known = self._notebook_factory_calls
+        if not known:
+            return set()
+        stored = {
+            node.id for node in walk_tree(tree) if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+        }
+        called = {
+            node.func.id
+            for node in walk_tree(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in known
+            and node.func.id not in stored
+        }
+        changed: set[str] = set()
+        for name in called:
+            for call in known[name]:
+                try:
+                    changed |= closure_call_changes(call, self._function_source)
+                except Exception:  # noqa: BLE001 - fails closed: unknown, so each variable the factory is handed is taken as changed
+                    nodes = list(walk_tree(parse_cached(call) or ast.Module(body=[], type_ignores=[])))
+                    callees = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
+                    changed |= {node.id for node in nodes if isinstance(node, ast.Name) and id(node) not in callees}
+        if not changed:
+            return set()
+        user_ns = self.shell.user_ns
+        simulated = _SimulatedVariables(bound_above or {}, virtual_modules or set())
+        return {
+            name
+            for name in changed
+            if not is_module_name(name, user_ns, virtual_modules or ()) and (name in user_ns or name in simulated)
+        }
+
     def reads_writes(
         self,
         stmt_code: str,
@@ -694,6 +751,7 @@ class StatementLineage:
             )
             outputs |= effects.arg_mutations
             outputs |= self._bound_method_receivers(stmt_code, tree, virtual_modules)
+            outputs |= self._closure_call_changes(tree, virtual_modules, bound_above)
         if not is_control_body(stmt_code):
             # A statement that sets state on a local module changes the
             # module, as the runtime routes it (``MutationRouting.route``).
@@ -703,6 +761,10 @@ class StatementLineage:
             writers = callees_changing_their_closure(tree, self.shell.user_ns)
             if writers:
                 outputs |= sharing_a_cell(writers, self.shell.user_ns)
+            # And the variables bound to what a callee's closure holds and
+            # it changes (``put(3)`` below ``put = mk(bag)``), as the
+            # runtime routes them.
+            outputs |= closure_held_changes(tree, self.shell.user_ns)
             # One that draws through pyplot changes the current figure and
             # axes, as the runtime took them (``pyplot_draws``).
             drawn = self.pyplot_draw_outputs(stmt_code, tree)
