@@ -106,7 +106,7 @@ cache under the rules below. See
 
 #### Method calls
 
-<!-- claim: cash/analysis/mutation_effects.py:classify_receivers @3854a76b, cash/analysis/mutations.py:KNOWN_PURE_METHODS @abbc2ea0, cash/analysis/mutations.py:chain_is_pure @404cc05d, cash/analysis/mutations.py:_TopLevelCallCollector._bare_call @6775632d, cash/analysis/mutation_effects.py:captured_call_receivers @1dbabbf4, cash/analysis/namespace_effects.py:call_arguments @81bdad6f -->
+<!-- claim: cash/analysis/mutation_effects.py:classify_receivers @f428906a, cash/analysis/argument_writers.py:_ARGUMENT_WRITERS @bdf661c3, cash/notebook/upstream/reexecution_planner.py:_handed_to_an_undecided_call @cb2f46bf, cash/analysis/mutations.py:KNOWN_PURE_METHODS @abbc2ea0, cash/analysis/mutations.py:chain_is_pure @404cc05d, cash/analysis/mutations.py:_TopLevelCallCollector._bare_call @6775632d, cash/analysis/mutation_effects.py:captured_call_receivers @1dbabbf4, cash/analysis/namespace_effects.py:call_arguments @81bdad6f -->
 A method call has no assignment target, so cash classifies its object:
 
 - **Not a change.** A call on a module (`np.mean(x)`, `time.sleep(1)`), a call
@@ -135,6 +135,16 @@ A method call has no assignment target, so cash classifies its object:
   is not fingerprinted on every statement, so it cannot be proved unchanged
   and counts as changed. Each variable passed by name to a
   bare call (`im.add_qc(df)`) is fingerprinted in full the same way, and so is
+  a variable handed to a library function documented to change it, whether
+  or not its result is kept and also through a `functools.partial`
+  (`x = heapq.heappop(heap)`): `heapq`'s `heappush`, `heappop`, `heapify`,
+  `heapreplace` and `heappushpop`, `bisect.insort`, `random.shuffle`,
+  NumPy's `copyto`, `put`, `putmask`, `place`, `fill_diagonal` and
+  `np.random.shuffle`, and a container's method called through its class
+  (`list.sort(xs)`). Before such a statement has run, a cell below it run
+  alone runs it first, as Run All does, and the same for a bare call cash
+  cannot prove only reads what it is handed
+  (`struct.pack_into(">I", buf, 0, 7)`). So is
   the object of a call whose result is kept (`history = net.fit(X)`) the first
   time the statement runs, unless cash knows its methods: a builtin container,
   a frame, an array or a random generator. A method a builtin container does

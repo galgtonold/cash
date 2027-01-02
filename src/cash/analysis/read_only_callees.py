@@ -76,6 +76,10 @@ _READ_ONLY_CALLEES: dict[str, tuple[str, ...]] = {
         "array",
         "asarray",
     ),
+    # Each builds a new list from what it is handed ("Return a list with the
+    # n smallest elements from the dataset defined by iterable", the heapq
+    # documentation); heapq.py reads it through iter, sorted, min and max.
+    "heapq": ("nsmallest", "nlargest"),
     # Drawing reads the data it plots: ``plt.hist(deltas)`` over 1.7 million
     # values was fingerprinted before and after, 4.4 s plain against 25.7 s.
     "matplotlib.pyplot": ("hist", "plot", "scatter", "bar", "barh", "boxplot", "pie", "step", "errorbar", "imshow"),

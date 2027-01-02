@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from cash._user_attrs import attribute_or, instance_of
 
 from ..._clock import perf_counter as _perf_counter
+from ...analysis.argument_writers import import_aliases
 from ...analysis.ast_util import parse_cached, walk_tree
 from ...analysis.callee_effects import function_arg_mutations
 from ...analysis.code_analyzer import CodeAnalyzer, clean_cell_source, parse_cell_source
@@ -306,6 +307,10 @@ class StatementLineage:
         #: receiver.method`` across the notebook's cells, in order (see
         #: ``set_notebook_functions``).
         self._notebook_bound_methods: dict[str, list[str]] = {}
+        #: What the notebook's top-level imports bind, by name (`import_aliases`):
+        #: after a restart the kernel holds none of the modules a call is spelt
+        #: through (``np.copyto(a, b)``).
+        self._notebook_imports: dict[str, str] = {}
         #: The names of ``_notebook_bound_methods`` no statement of the
         #: notebook binds but the one there (see ``set_notebook_functions``).
         self._bound_once: frozenset[str] = frozenset()
@@ -403,12 +408,15 @@ class StatementLineage:
         self._statement_counts = None
         sources: dict[str, str] = {}
         bound: dict[str, list[str]] = {}
+        imported: dict[str, str] = {}
         for code in notebook_cells:
             sources.update(cell_definitions(code, (ast.FunctionDef, ast.AsyncFunctionDef)))
+            imported.update(import_aliases(parse_cell_source(code)))
             for name, attribute in cell_bound_methods(code):
                 bound.setdefault(name, []).append(attribute)
         self._notebook_functions = sources
         self._notebook_bound_methods = bound
+        self._notebook_imports = imported
         self._bound_once = _bound_once(notebook_cells, {name for name, found in bound.items() if len(found) == 1})
 
     @property
@@ -567,7 +575,12 @@ class StatementLineage:
             }
         )
         classes = classify_receivers(
-            tree, user_ns, load_verdict, arguments=arguments, virtual_modules=virtual_modules or ()
+            tree,
+            user_ns,
+            load_verdict,
+            arguments=arguments,
+            virtual_modules=virtual_modules or (),
+            imported=self._notebook_imports,
         )
         # The simulation cannot watch the statement run: an undecided
         # receiver is assumed to change, an undecided argument not to.
@@ -577,7 +590,12 @@ class StatementLineage:
             # runtime watches again what it does not hold
             # (`MutationClassifier.start_rewatch`), and may see it change.
             fresh = classify_receivers(
-                tree, user_ns, lambda: None, arguments=arguments, virtual_modules=virtual_modules or ()
+                tree,
+                user_ns,
+                lambda: None,
+                arguments=arguments,
+                virtual_modules=virtual_modules or (),
+                imported=self._notebook_imports,
             )
             unseen = (fresh.unknown_receivers | fresh.unknown_args) - mutated
             if unseen:
@@ -639,6 +657,7 @@ class StatementLineage:
             lambda: self._mutation_verdict(statement_source_hash(stmt_code)),
             arguments=(),
             virtual_modules=virtual_modules or (),
+            imported=self._notebook_imports,
         )
         try:
             handed = function_arg_mutations(spelt, self._function_source)

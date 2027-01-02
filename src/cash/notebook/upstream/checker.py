@@ -1305,7 +1305,12 @@ class UpstreamChecker:
                         notebook_cells=notebook_cells,
                         before_statement=before_statement,
                         should_run=(
-                            redraw_check(draws_if_stream, self.shell.user_ns, inputs_of_draws)
+                            redraw_check(
+                                draws_if_stream,
+                                self.shell.user_ns,
+                                inputs_of_draws,
+                                lambda code: self.tracking_state.mutation_verdicts.get(statement_source_hash(code)),
+                            )
                             if draws_if_stream or inputs_of_draws
                             else None
                         ),
