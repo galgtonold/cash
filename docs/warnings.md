@@ -1859,10 +1859,19 @@ whether a later call sees the same value.
 **Why it matters.** Nothing is wrong with the results. The call is not
 stored, so it costs its full time on every run.
 
-**What to do.** Keep plain data in the variable (a name or a number standing
-for the object), or pass the value in as an argument.
+Reading the objects the body found by a lookup can also take longer than the
+time cash allows for it (a garbage collection landing in the read, say).
+Then only that call is not stored: the message says so, and the next call is
+checked again and stored when the read fits in time.
 
-**When it is safe to ignore.** When the function is quick.
+**What to do.** For a `ContextVar`, keep plain data in the variable (a name
+or a number standing for the object). For an object found by a lookup, look
+it up outside the function and pass in what the body needs from it (a
+logger's level). Otherwise pass the value in as an argument. When only an
+occasional call says it ran out of time, nothing needs doing.
+
+**When it is safe to ignore.** When the function is quick, or when the
+message is about a read that ran out of time and comes rarely.
 
 ### KEY-LIBRARY-STATE-UNSEEN {#key-library-state-unseen}
 
@@ -2480,7 +2489,7 @@ statement calls a chain of more than 256 of your functions, each calling the
 next: cash stops following the chain, and takes each of your functions that
 changes what its closure holds as one the statement may call.
 
-<!-- claim: cash/tracking/lookups_seen.py:_note_object @417935ea, cash/tracking/lookups_seen.py:_warn_past_budget @5513f5a3, cash/notebook/statement/processor.py:StatementProcessor._noting_budget @50e66598 -->
+<!-- claim: cash/tracking/lookups_seen.py:_note_object @6ee35af6, cash/tracking/lookups_seen.py:_warn_past_budget @5513f5a3, cash/notebook/statement/processor.py:StatementProcessor._noting_budget @50e66598 -->
 It is shown, once per session, when checking the objects a statement finds
 by their names as it runs (loggers, each found by its name: see
 [what is checked](known-limitations.md#an-object-found-by-a-lookup-cash-does-not-see))
@@ -2895,7 +2904,7 @@ changes something outside its objects (`__add__` appending to a global
 list), so the operator may run it. The message names the container. It is
 shown once for each.
 
-<!-- claim: cash/tracking/lookups_seen.py:_note_value @9465af19, cash/tracking/lookups_seen.py:_warn_too_big @347ff5b1, cash/tracking/lookups_seen.py:_note_held @b2dec90d, cash/tracking/lookups_seen.py:_note_within @686b554a, cash/tracking/lookups_seen.py:_on_return @de684c47 -->
+<!-- claim: cash/tracking/lookups_seen.py:_note_value @9465af19, cash/tracking/lookups_seen.py:_warn_too_big @347ff5b1, cash/tracking/lookups_seen.py:_note_held @b2dec90d, cash/tracking/lookups_seen.py:_note_within @97329058, cash/tracking/lookups_seen.py:_on_return @de684c47 -->
 It is shown too, once for each, when a statement, or a function of yours it
 calls, reads a dict, list or tuple through a module (`mod.ROWS`,
 `logging.Logger.manager.loggerDict`) that holds more than 100,000 items in

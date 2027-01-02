@@ -133,6 +133,8 @@ from ..loaded_modules import loaded_module
 
 __all__ = [
     "KEYED_NAMES",
+    "LOOKUPS_PAST_BUDGET",
+    "LOOKUP_UNREAD",
     "build",
     "changed",
     "counts_file",
@@ -141,6 +143,7 @@ __all__ = [
     "note_served",
     "reaches_library",
     "read_before",
+    "refusal_text",
     "with_looked_up",
 ]
 
@@ -2025,6 +2028,51 @@ def note_served(items: Iterable[Any]) -> None:
         lookups_seen.note(found)
 
 
+#: Why a call is not stored when what its body found by a lookup could not
+#: be read (`with_looked_up`).
+LOOKUP_UNREAD = (
+    "an object it found by a lookup as it ran (such as a logger by its name) could not be read, "
+    "so a change to it could not be seen"
+)
+#: Why a call is not stored when reading what its body found by a lookup
+#: took longer than the time allowed for it (`lookups_seen.PAST_BUDGET`):
+#: that call only, the next is read again.
+LOOKUPS_PAST_BUDGET = (
+    "reading the objects it found by a lookup as it ran (such as a logger by its name) took longer "
+    "than the time cash allows for it, so a change to one could not be seen"
+)
+
+
+def refusal_text(func_name: str, why: str) -> tuple[str, str]:
+    """The message and the fix of KEY-LIBRARY-STATE-UNREAD for a call not
+    stored because of *why* (`build`, `with_looked_up`). Only a context
+    variable's value is the user's to make plain data; a call refused for
+    time (`LOOKUPS_PAST_BUDGET`) is that call alone."""
+    if why == LOOKUPS_PAST_BUDGET:
+        return (
+            f"{func_name}: {why}, so this call's result was not stored; the next call is checked again, "
+            "and stored when reading what it finds fits in time.",
+            "nothing, if this is rare (a garbage collection landing in the read, say). If it is said for "
+            "most calls, look the object up outside the function and pass in what the body needs from it "
+            "(a logger's level, say) as an argument.",
+        )
+    what = f"{func_name}: {why}, so a later call made under another value could be served this one's result: "
+    what += "calls like this run uncached."
+    if why.startswith("the context variable "):
+        fix = (
+            "hold plain data (numbers, strings, tuples, dicts of them) in the context variable, or pass "
+            "the value in as an argument."
+        )
+    elif why == LOOKUP_UNREAD:
+        fix = (
+            "look the object up outside the function and pass in what the body needs from it (a logger's "
+            "level, say) as an argument."
+        )
+    else:
+        fix = "pass the value the body reads in as an argument."
+    return what, fix
+
+
 def with_looked_up(
     lib_reads: tuple[list[tuple] | None, str | None], looked_up: Mapping[str, str] | None
 ) -> tuple[list[tuple] | None, str | None]:
@@ -2041,13 +2089,12 @@ def with_looked_up(
         return lib_reads
     from ..tracking import lookups_seen, reference_states
 
+    if lookups_seen.PAST_BUDGET in looked_up:
+        return None, LOOKUPS_PAST_BUDGET
     added = set(items or ())
     for key, digest in looked_up.items():
         if key == lookups_seen.UNSEEN or not digest or digest == reference_states.UNFINDABLE:
-            return None, (
-                "an object it found by a lookup as it ran (such as a logger by its name) could not be read, "
-                "or there were too many to read in time, so a change to it could not be seen"
-            )
+            return None, LOOKUP_UNREAD
         if not reference_states.finds_code(key):
             added.add(("r", "", key, digest))
     if len(added) > _MAX_ITEMS:

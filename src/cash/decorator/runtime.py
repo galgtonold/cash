@@ -3785,15 +3785,14 @@ class CallRunner:
         why = run.lib_reads[1]
         if why is None:
             return None
+        what, fix = library_reads.refusal_text(spec.name, why)
         self._notices.warn_once(
             CashCacheIneffectiveWarning,
             spec.name,
             "library_state:" + why,
-            f"{spec.name}: {why}, so a later call made under another value could be served this one's "
-            "result: calls like this run uncached.",
+            what,
             code="KEY-LIBRARY-STATE-UNREAD",
-            fix="hold plain data (numbers, strings, tuples, dicts of them) in the context variable, or pass "
-            "the value in as an argument.",
+            fix=fix,
         )
         return why
 

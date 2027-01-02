@@ -177,7 +177,11 @@ def test_an_object_that_cannot_be_read_runs_uncached_with_a_warning(levels, monk
         assert cached() == level_now()
         assert cached() == level_now()
     assert cached.cache_info()["hits"] == 0
-    assert any("KEY-LIBRARY-STATE-UNREAD" in str(w.message) for w in seen)
+    said = [str(w.message) for w in seen if "KEY-LIBRARY-STATE-UNREAD" in str(w.message)]
+    assert said
+    # Found by a lookup, not held in a context variable: the fix is a lookup's.
+    assert "context variable" not in said[0], said[0]
+    assert "look the object up outside the function" in said[0], said[0]
 
 
 def test_noting_past_the_budget_leaves_that_call_unstored_and_the_next_one_stored(levels, monkeypatch):
@@ -207,9 +211,39 @@ def test_noting_past_the_budget_leaves_that_call_unstored_and_the_next_one_store
         assert cached() == 10
     info = cached.cache_info()
     assert (info["hits"], info["misses"]) == (1, 2)
-    assert "KEY-LIBRARY-STATE-UNREAD" in [getattr(w.message, "code", None) for w in seen]
+    said = [str(w.message) for w in seen if getattr(w.message, "code", None) == "KEY-LIBRARY-STATE-UNREAD"]
+    assert len(said) == 1, said
+    # Only that call went unstored, and the next was checked again: the
+    # message says so, and names no context variable (a logger was found).
+    assert "so this call's result was not stored" in said[0], said[0]
+    assert "the next call is checked again" in said[0], said[0]
+    assert "calls like this run uncached" not in said[0], said[0]
+    assert "context variable" not in said[0], said[0]
+    assert "Fix: nothing, if this is rare" in said[0], said[0]
     levels.setLevel(30)
     assert cached() == 30
+    assert cached() == 30
+    assert cached.cache_info()["hits"] == 2
+
+
+def test_a_call_refused_for_time_is_told_apart_from_one_unread():
+    """`with_looked_up` answers the time case with its own reason, and
+    `refusal_text` gives it its own message and fix; a context variable
+    keeps the fix that names one."""
+    assert library_reads.with_looked_up(
+        ([], None), {lookups_seen.UNSEEN: lookups_seen.UNSEEN, lookups_seen.PAST_BUDGET: lookups_seen.PAST_BUDGET}
+    ) == (None, library_reads.LOOKUPS_PAST_BUDGET)
+    assert library_reads.with_looked_up(([], None), {lookups_seen.UNSEEN: lookups_seen.UNSEEN}) == (
+        None,
+        library_reads.LOOKUP_UNREAD,
+    )
+    what, fix = library_reads.refusal_text("f", library_reads.LOOKUPS_PAST_BUDGET)
+    assert "so this call's result was not stored; the next call is checked again" in what
+    assert "context variable" not in what + fix and fix.startswith("nothing, if this is rare")
+    what, fix = library_reads.refusal_text("f", "the context variable 'v' (m.v) it read holds a Thing, which ...")
+    assert "calls like this run uncached" in what and "in the context variable" in fix
+    for why in (library_reads.LOOKUP_UNREAD, "it read the umask, which cash cannot read here to check on a lookup"):
+        assert "context variable" not in library_reads.refusal_text("f", why)[1]
 
 
 def test_where_lookups_cannot_be_watched_it_is_said(levels, monkeypatch):

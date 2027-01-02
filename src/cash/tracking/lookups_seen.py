@@ -125,6 +125,9 @@ class _Watch:
         self.budget = ANALYSIS_BUDGET_FLOOR_S
         self.noting = 0.0
         self.past_budget = False
+        #: How many times noting ran past the budget: a decorated call that
+        #: saw it move as it ran was refused for time (`PAST_BUDGET`).
+        self.budget_runs = 0
         #: A watch `watching_call` opened for decorated calls, shared by
         #: those running at once (on any thread): how many run in it, and
         #: whether the last of them left while a statement's watch stood
@@ -148,6 +151,12 @@ _SWAPS = 0
 #: The key and digest of what could not be seen: no recipe finds it, and an
 #: entry holding it is never served (`reference_states.UNFINDABLE`).
 UNSEEN = ""
+#: Held, beside `UNSEEN`, by a decorated call's collector when what it
+#: found is not all known because noting ran past the budget as it ran
+#: (`watching_call`): that call is refused, and the next one outside a
+#: statement past its budget has the budget to itself. No recipe key has a
+#: space in it.
+PAST_BUDGET = "past budget"
 #: The events set: ``sys.monitoring.events.CALL`` and ``PY_RETURN``, once
 #: installed.
 _CALL = 0
@@ -382,9 +391,11 @@ def watching_call(fn: Any) -> Iterator[dict[str, str] | None]:
             watch.noting = 0.0
         watch.users += 1
         swaps = _SWAPS
+        budget_runs = watch.budget_runs
         found: dict[str, str] = {}
         if watch.past_budget:
             found[UNSEEN] = UNSEEN
+            found[PAST_BUDGET] = PAST_BUDGET
         watch.collectors.append(found)
     body = None
     try:
@@ -405,6 +416,10 @@ def watching_call(fn: Any) -> Iterator[dict[str, str] | None]:
             watch.users -= 1
             if _SWAPS != swaps or not _ours():
                 found[UNSEEN] = UNSEEN
+            if watch.budget_runs != budget_runs:
+                # Noting ran past the budget as it ran (`_note_object`).
+                found[UNSEEN] = UNSEEN
+                found[PAST_BUDGET] = PAST_BUDGET
             if watch.shared and watch.users == 0:
                 if _ACTIVE is watch:
                     _ACTIVE = None
@@ -1086,6 +1101,7 @@ def _note_within(watch: _Watch, root: Any, read: str) -> bool:
         watch.noting = max(watch.noting, before + thread_time() - started)
         if watch.noting > watch.budget and not watch.past_budget:
             watch.past_budget = True
+            watch.budget_runs += 1
             _unreadable()
 
 
@@ -1687,6 +1703,8 @@ def _note_object(obj: Any) -> bool:
     finally:
         watch.noting += thread_time() - started
         if watch.noting > watch.budget:
+            if not watch.past_budget:
+                watch.budget_runs += 1
             watch.past_budget = True
             _unreadable()
 
